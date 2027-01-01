@@ -17,8 +17,10 @@ import { ScheduleControlTab } from '../components/admin/ScheduleControlTab';
 import { PaymentsQueueTab } from '../components/admin/PaymentsQueueTab';
 import { SquadBoardTab } from '../components/admin/SquadBoardTab';
 import { signOutAdmin, useAdminAuth } from '../lib/adminAuth';
+import { isSupabaseConfigured } from '../lib/supabase';
 import {
   addSimulatedTicket,
+  subscribeStoreError,
   deleteTicket,
   formatRupiah,
   getGameById,
@@ -57,10 +59,20 @@ export function AdminPanelPage() {
   const { auth } = useAdminAuth();
 
   useEffect(() => {
-    return subscribeStore(() => {
+    const unsubStore = subscribeStore(() => {
       setSession(loadSession());
       setTickets(loadTickets());
     });
+    const unsubErr = subscribeStoreError((msg) => {
+      setToast(msg);
+      window.setTimeout(() => {
+        setToast((curr) => (curr === msg ? '' : curr));
+      }, 4200);
+    });
+    return () => {
+      unsubStore();
+      unsubErr();
+    };
   }, []);
 
   const showToast = (message: string) => {
@@ -152,7 +164,7 @@ export function AdminPanelPage() {
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
-                {auth?.email ?? 'Admin SaHaBat Mabar'} &bull; Supabase Auth Aktif (Data Masih Lokal)
+                {auth?.email ?? 'Admin SaHaBat Mabar'} &bull; {isSupabaseConfigured ? 'Supabase Auth & Realtime Aktif' : 'Mode Fallback Lokal'}
               </p>
             </div>
           </div>

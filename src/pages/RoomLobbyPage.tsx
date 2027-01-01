@@ -24,6 +24,7 @@ import { useLobbyCountdown } from '../hooks/useLobbyCountdown';
 import { useAdminAuth } from '../lib/adminAuth';
 import {
   addLobbyMessage,
+  subscribeStoreError,
   checkInTicket,
   formatRupiah,
   loadLobbyMessages,
@@ -81,7 +82,17 @@ export function RoomLobbyPage() {
         setJerseyDraft(String(nextTicket.jerseyNumber));
       }
     };
-    return subscribeStore(sync);
+    const unsubStore = subscribeStore(sync);
+    const unsubErr = subscribeStoreError((msg) => {
+      setToast(msg);
+      window.setTimeout(() => {
+        setToast((curr) => (curr === msg ? '' : curr));
+      }, 4200);
+    });
+    return () => {
+      unsubStore();
+      unsubErr();
+    };
   }, []);
 
   const countdown = useLobbyCountdown(session.kickoffAt);
@@ -245,7 +256,7 @@ export function RoomLobbyPage() {
 
   const handleSaveJersey = () => {
     if (!myTicket || !canEditPrefs) return;
-    const parsed = Math.min(99, Math.max(0, Number(jerseyDraft) || 10));
+    const parsed = Math.min(99, Math.max(1, Number(jerseyDraft) || 10));
     setJerseyDraft(String(parsed));
     updateTicketPreferences(myTicket.ticketCode, { jerseyNumber: parsed });
     showToast(`Nomor punggung disimpan: #${parsed}.`);
@@ -258,7 +269,7 @@ export function RoomLobbyPage() {
       senderName: myTicket
         ? `${myTicket.playerName} (#${myTicket.jerseyNumber})`
         : adminAuth?.name ?? 'Wasit',
-      senderRole: myTicket ? 'player' : 'admin',
+      senderRole: myTicket ? 'player' : isAdmin ? 'admin' : 'player',
       ticketCode: myTicket?.ticketCode,
       text,
     });

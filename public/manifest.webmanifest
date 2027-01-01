@@ -1,0 +1,49 @@
+{
+  "name": "SaHaBat Mabar",
+  "short_name": "SaHaBat Mabar",
+  "description": "Hub Mabar Online Olahraga Kampung & Mengaji Komunitas.",
+  "lang": "id",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0f17",
+  "theme_color": "#0b0f17",
+  "categories": ["sports", "games", "social"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png?v=2",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png?v=2",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png?v=2",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Gabung Mabar",
+      "short_name": "Mabar",
+      "description": "Buka dashboard jadwal SaHaBat Mabar",
+      "url": "/",
+      "icons": [{ "src": "/pwa-192x192.png?v=2", "sizes": "192x192" }]
+    },
+    {
+      "name": "Login Admin / Wasit",
+      "short_name": "Admin",
+      "description": "Buka panel admin dan ACC QRIS",
+      "url": "/admin/login",
+      "icons": [{ "src": "/pwa-192x192.png?v=2", "sizes": "192x192" }]
+    }
+  ]
+}

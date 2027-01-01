@@ -1,0 +1,92 @@
+export type GameId =
+  | 'sepak-bola'
+  | 'mini-soccer'
+  | 'futsal'
+  | 'bulutangkis'
+  | 'voli'
+  | 'pickleball'
+  | 'tenis-meja'
+  | 'ngaji'
+  | 'monopoli'
+  | 'petanque';
+
+export type GameCategory =
+  | 'Tim'
+  | 'Raket & Net'
+  | 'Komunitas'
+  | 'Papan'
+  | 'Presisi';
+
+export interface GameItem {
+  id: GameId;
+  name: string;
+  category: GameCategory;
+  emoji: string;
+  maxPlayers: string;
+  description: string;
+  isFeatured?: boolean;
+  isActive: boolean;
+}
+
+export type SessionStatus =
+  | 'unscheduled'
+  | 'open_registration'
+  | 'checkin_10m'
+  | 'playing'
+  | 'finished';
+
+export interface MabarSession {
+  id: string;
+  gameId: GameId;
+  title: string;
+  roomCode: string;
+  scheduledLabel: string;
+  kickoffAt: string;
+  basePrice: number;
+  maxSlots: number;
+  paidSlots: number;
+  teamAName: string;
+  teamBName: string;
+  status: SessionStatus;
+  scoreA?: number;
+  scoreB?: number;
+  refereeNote?: string;
+  updatedAt?: string;
+}
+
+export type TicketStatus = 'pending_acc' | 'approved' | 'rejected';
+
+export interface ParticipantTicket {
+  ticketCode: string;
+  sessionId: string;
+  roomCode: string;
+  playerName: string;
+  whatsapp: string;
+  jerseyNumber: number;
+  preferredTeam: 'A' | 'B';
+  preferredRole: 'inti' | 'kiper' | 'cadangan';
+  basePrice: number;
+  uniqueCode: number;
+  totalAmount: number;
+  status: TicketStatus;
+  createdAt: string;
+  updatedAt?: string;
+  checkedInAt?: string;
+}
+
+export interface LobbyChatMessage {
+  id: string;
+  roomCode: string;
+  senderName: string;
+  senderRole: 'player' | 'admin' | 'system';
+  ticketCode?: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface AdminAccountSession {
+  email: string;
+  name: string;
+  role: 'admin';
+  loggedInAt: string;
+}

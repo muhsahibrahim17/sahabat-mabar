@@ -33,7 +33,6 @@ interface QrisPaymentModalProps {
   existingTicket: ParticipantTicket | null;
   onClose: () => void;
   onTicketCreated: (ticket: ParticipantTicket) => void;
-  onSimulateApprove: () => void;
   onResetTicket: () => void;
 }
 
@@ -81,7 +80,6 @@ export function QrisPaymentModal({
   existingTicket,
   onClose,
   onTicketCreated,
-  onSimulateApprove,
   onResetTicket,
 }: QrisPaymentModalProps) {
   const isFree = session.basePrice <= 0;
@@ -490,14 +488,6 @@ export function QrisPaymentModal({
                           existingTicket.totalAmount,
                           existingTicket.ticketCode,
                         )}
-
-                      <button
-                        type="button"
-                        onClick={onSimulateApprove}
-                        className="min-h-[42px] w-full rounded-xl border border-dashed border-emerald-500/40 bg-emerald-500/10 py-2.5 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/20"
-                      >
-                        Simulasi ACC Admin (Uji Lokal)
-                      </button>
                     </div>
                   )}
 

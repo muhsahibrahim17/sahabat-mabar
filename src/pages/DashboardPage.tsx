@@ -18,17 +18,13 @@ import { GameCard } from '../components/dashboard/GameCard';
 import { UpcomingMatchRow } from '../components/dashboard/UpcomingMatchRow';
 import { QrisPaymentModal } from '../components/payment/QrisPaymentModal';
 import { GAMES_CATALOG } from '../data/games';
-import { useAdminAuth } from '../lib/adminAuth';
-import { isSupabaseConfigured } from '../lib/supabase';
 import {
   clearMyTicket,
-  refreshStore,
   subscribeStoreError,
   getGameById,
   loadMyTicket,
   loadSession,
   subscribeStore,
-  updateTicketStatus,
   upsertMyTicket,
 } from '../lib/mabarStore';
 import type {
@@ -39,7 +35,6 @@ import type {
 
 export function DashboardPage() {
   const navigate = useNavigate();
-  const { auth: adminAuth } = useAdminAuth();
   const [session, setSession] = useState<MabarSession>(() => loadSession());
   const [activeTicket, setActiveTicket] = useState<ParticipantTicket | null>(
     () => loadMyTicket(),
@@ -98,17 +93,6 @@ export function DashboardPage() {
     setSession(loadSession());
   };
 
-  const handleSimulateApprove = () => {
-    if (!activeTicket) return;
-    if (isSupabaseConfigured && !adminAuth) {
-      void refreshStore();
-      window.alert(
-        'Verifikasi pembayaran hanya dapat dilakukan oleh Admin / Wasit melalui Panel Admin (RLS aktif).',
-      );
-      return;
-    }
-    updateTicketStatus(activeTicket.ticketCode, 'approved');
-  };
 
   const handleResetTicket = () => {
     clearMyTicket();
@@ -395,7 +379,6 @@ export function DashboardPage() {
           existingTicket={activeTicket}
           onClose={() => setIsQrisOpen(false)}
           onTicketCreated={handleSaveTicket}
-          onSimulateApprove={handleSimulateApprove}
           onResetTicket={handleResetTicket}
         />
       )}

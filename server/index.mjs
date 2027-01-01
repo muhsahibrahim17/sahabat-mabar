@@ -6,7 +6,7 @@ import { listSupportedModes } from './modes/registry.mjs';
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '0.0.0.0';
 const MAX_ROOMS = Number(process.env.MAX_ROOMS || 50);
-const SNAPSHOT_EVERY_TICKS = Number(process.env.SNAPSHOT_EVERY_TICKS || 2);
+const SNAPSHOT_EVERY_TICKS = Number(process.env.SNAPSHOT_EVERY_TICKS || 3);
 
 const allowedOriginsRaw = (process.env.ALLOWED_ORIGINS || '').trim();
 const allowedOrigins =

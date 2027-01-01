@@ -253,6 +253,14 @@ export function createSoccerMode(joinMsg, opts = {}) {
       }
 
       const res = stepMatchCoreFixed(core, FIXED_STEP_SEC, isLive, undefined, multiInputs);
+      core.tick = (core.tick || 0) + 1;
+      core.simTimeSec = (core.simTimeSec || 0) + FIXED_STEP_SEC;
+      if (isLive) {
+        core.matchTimeSec = (core.matchTimeSec || 0) + FIXED_STEP_SEC;
+        if (core.matchDurationSec > 0 && core.matchTimeSec >= core.matchDurationSec) {
+          core.matchEnded = true;
+        }
+      }
       if (res.goal) recordGoalScorer(res.goal);
 
       const hasEvent =

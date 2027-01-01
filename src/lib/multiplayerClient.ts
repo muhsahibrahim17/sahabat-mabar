@@ -172,6 +172,7 @@ export function createMultiplayerClient(opts: MultiplayerClientOptions): Multipl
         isLive: liveHint,
       });
 
+      sendJson({ type: 'ping', t: performance.now() });
       if (pingTimer !== null) window.clearInterval(pingTimer);
       pingTimer = window.setInterval(() => {
         sendJson({ type: 'ping', t: performance.now() });

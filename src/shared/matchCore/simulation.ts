@@ -570,12 +570,12 @@ export function stepMatchCoreFixed(
     canUseManual && (hasMultiInputs || (manualInput?.enabled && state.controlledPlayer)),
   );
 
-  const jogSpeed = 6.6 + bigRatio * 0.9;
-  const sprintSpeed = 9.0 + bigRatio * 1.8;
-  const pressSprintSpeed = 8.6 + bigRatio * 1.3;
-  const holdSpeed = 5.0 + bigRatio * 0.4;
-  const feintBurstSpeed = 11.4 + bigRatio * 2.0;
-  const slideSpeed = 11.6 + bigRatio * 1.6;
+  const jogSpeed = 5.0 + bigRatio * 0.6;
+  const sprintSpeed = 6.9 + bigRatio * 1.0;
+  const pressSprintSpeed = 6.7 + bigRatio * 0.9;
+  const holdSpeed = 4.0 + bigRatio * 0.3;
+  const feintBurstSpeed = 8.6 + bigRatio * 1.4;
+  const slideSpeed = 9.2 + bigRatio * 1.2;
   const staminaDrain = 20 - bigRatio * 7;
   const staminaRegenMove = 12 + bigRatio * 3;
   const staminaRegenIdle = 20 + bigRatio * 4;
@@ -1184,7 +1184,7 @@ export function stepMatchCoreFixed(
         p.stamina = Math.max(0, p.stamina - 10);
         p.jurusMeter = Math.min(100, p.jurusMeter + 7);
         p.manualGocekCount += 1;
-        state.ballVx = dirX * (9.8 + bigRatio * 1.8); state.ballVz = dirZ * (9.8 + bigRatio * 1.8); state.ballVy = 0.6;
+        state.ballVx = dirX * (7.5 + bigRatio * 1.2); state.ballVz = dirZ * (7.5 + bigRatio * 1.2); state.ballVy = 0.55;
         pushXp(p, { text: '+5 XP Gocek!', accent: 'amber' });
 
         if (p.manualGocekCount >= 3) {
@@ -1232,8 +1232,15 @@ export function stepMatchCoreFixed(
         p.vx += ((dx / dist) * Math.min(pressSpd, dist * 4.5) - p.vx) * Math.min(1, clampedDt * 9);
         p.vz += ((dz / dist) * Math.min(pressSpd, dist * 4.5) - p.vz) * Math.min(1, clampedDt * 9);
       } else {
-        const baseSpd = isHolding && pHasBall ? holdSpeed : wantSprint ? sprintSpeed : jogSpeed;
-        const boost = p.feintTimer > 0 ? 1.32 : 1.0;
+        const rawBaseSpd = isHolding && pHasBall ? holdSpeed : wantSprint ? sprintSpeed : jogSpeed;
+        let dribbleFactor = 1.0;
+        if (!isHolding && p.kickCooldown <= 0 && state.ballY < 1.9) {
+          const bDistDrib = Math.hypot(state.ballX - p.x, state.ballZ - p.z);
+          if (bDistDrib <= 1.25) dribbleFactor = 0.88;
+          else if (bDistDrib < 2.15) dribbleFactor = 0.88 + ((bDistDrib - 1.25) / 0.9) * 0.12;
+        }
+        const baseSpd = rawBaseSpd * dribbleFactor;
+        const boost = p.feintTimer > 0 ? 1.22 : 1.0;
         p.vx += (worldInX * baseSpd * boost - p.vx) * Math.min(1, clampedDt * 11);
         p.vz += (worldInZ * baseSpd * boost - p.vz) * Math.min(1, clampedDt * 11);
       }
@@ -1337,13 +1344,17 @@ export function stepMatchCoreFixed(
           });
           if (mate && nextSeededRandom(state) < 0.55) result.shout = queueCoreShout(state, mate, 'pass');
         } else {
-          const holdTight = isHolding ? 0.65 : state.isFirstPerson ? 1.24 : 0.88;
+          const holdTight = isHolding ? 0.62 : state.isFirstPerson ? 1.18 : 0.82;
           const frontX = p.x + Math.sin(p.facing) * holdTight;
           const frontZ = p.z + Math.cos(p.facing) * holdTight;
-          const pull = isHolding ? 16 : 11;
-          state.ballVx += (frontX - state.ballX) * pull * clampedDt * 8;
-          state.ballVz += (frontZ - state.ballZ) * pull * clampedDt * 8;
-          const maxDribbleSpd = spd + 2.4;
+          // Dribble velocity-matched + redaman halus (tanpa mantul karet)
+          const k = isHolding ? 14 : 10;
+          const desiredVx = p.vx + (frontX - state.ballX) * k;
+          const desiredVz = p.vz + (frontZ - state.ballZ) * k;
+          const blend = Math.min(1, clampedDt * (isHolding ? 18 : 13));
+          state.ballVx += (desiredVx - state.ballVx) * blend;
+          state.ballVz += (desiredVz - state.ballVz) * blend;
+          const maxDribbleSpd = spd + (isHolding ? 0.9 : 1.35);
           const currBallSpd = Math.hypot(state.ballVx, state.ballVz);
           if (currBallSpd > maxDribbleSpd) {
             state.ballVx = (state.ballVx / currBallSpd) * maxDribbleSpd;
@@ -1365,20 +1376,20 @@ export function stepMatchCoreFixed(
     }
 
     // --- PERGERAKAN AI ---
-    let targetX = p.homeX; let targetZ = p.homeZ; let maxSpeed = 5.5 + bigRatio * 1.4;
+    let targetX = p.homeX; let targetZ = p.homeZ; let maxSpeed = 4.4 + bigRatio * 1.0;
     if (p.role === 'kiper') {
       targetX = p.homeX;
       targetZ = Math.max(-state.goalHalfW * 0.88, Math.min(state.goalHalfW * 0.88, state.ballZ * 0.65));
-      maxSpeed = 6.2 + bigRatio * 1.2;
+      maxSpeed = 4.8 + bigRatio * 0.9;
     } else if (p === closestA && !aHasManualBall) {
-      targetX = state.ballX; targetZ = state.ballZ; maxSpeed = 7.3 + bigRatio * 1.3;
+      targetX = state.ballX; targetZ = state.ballZ; maxSpeed = 5.6 + bigRatio * 0.9;
     } else if (p === closestB && !bHasManualBall) {
-      targetX = state.ballX; targetZ = state.ballZ; maxSpeed = useManual ? 6.5 + bigRatio * 1.5 : 7.5 + bigRatio * 1.2;
+      targetX = state.ballX; targetZ = state.ballZ; maxSpeed = useManual ? 5.2 + bigRatio * 1.0 : 5.8 + bigRatio * 0.9;
     } else if (p.team === 'A' && aHasManualBall) {
       const pushForward = teamHasBall ? state.halfW * 0.22 : -state.halfW * 0.08;
       targetX = Math.max(-state.halfW + 3, Math.min(state.halfW - 4, p.homeX * 0.72 + state.ballX * 0.42 + pushForward));
       targetZ = Math.max(-state.halfD + 2.5, Math.min(state.halfD - 2.5, p.homeZ * 0.8 + state.ballZ * 0.28));
-      maxSpeed = 6.2 + bigRatio * 1.3;
+      maxSpeed = 4.8 + bigRatio * 0.95;
     } else {
       targetX = Math.max(-state.halfW + 2.5, Math.min(state.halfW - 2.5, p.homeX * 0.78 + state.ballX * 0.36));
       targetZ = Math.max(-state.halfD + 2.5, Math.min(state.halfD - 2.5, p.homeZ * 0.82 + state.ballZ * 0.26));
@@ -1477,7 +1488,7 @@ export function stepMatchCoreFixed(
         } else {
           // Dribble AI dijaga agak masuk bila sudah terlalu mepet garis samping
           const pullIn = Math.abs(p.z) > state.halfD - 3.5 ? -Math.sign(p.z) * 2.2 : 0;
-          state.ballVx = dirGoalX * (9.2 + bigRatio * 3.0) + (nextSeededRandom(state) - 0.5) * 2.2;
+          state.ballVx = dirGoalX * (7.0 + bigRatio * 2.0) + (nextSeededRandom(state) - 0.5) * 1.6;
           state.ballVz = (nextSeededRandom(state) - 0.5) * 4.0 + pullIn - p.z * 0.06;
           state.ballVy = 0.4; state.ballSpinCurve = 0;
         }

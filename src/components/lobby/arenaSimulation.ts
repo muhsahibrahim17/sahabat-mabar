@@ -1296,20 +1296,23 @@ function animateLimbs(p: SimPlayer, speed: number, dt: number, celebrating: bool
   p.headGroup.rotation.x *= 0.84;
 
   if (speed > 0.35) {
-    p.runPhase += dt * (5.2 + speed * 1.24);
-    const stride = Math.min(1.12, speed * 0.148);
+    p.runPhase += dt * (4.2 + speed * 1.42);
+    const stride = Math.min(1.18, 0.28 + speed * 0.11);
     const s = Math.sin(p.runPhase);
+    const c = Math.cos(p.runPhase);
     p.leftLeg.rotation.x = s * stride;
     p.rightLeg.rotation.x = -s * stride;
-    p.leftKnee.rotation.x = Math.max(0.1, -s * 0.98 + 0.38);
-    p.rightKnee.rotation.x = Math.max(0.1, s * 0.98 + 0.38);
-    p.leftArm.rotation.x = -s * stride * 0.9;
-    p.rightArm.rotation.x = s * stride * 0.9;
-    p.leftElbow.rotation.x = -1.25;
-    p.rightElbow.rotation.x = -1.25;
-    p.torso.rotation.x = Math.min(0.42, speed * 0.048);
-    p.torso.rotation.y = p.feintTimer > 0 ? Math.sin(p.feintTimer * 28) * 0.55 : -s * 0.18;
-    p.torso.position.y = 0.94 + Math.abs(Math.sin(p.runPhase * 2)) * 0.075;
+    // Lutut menekuk tajam saat mengayun maju (recovery), lurus saat menapak & mendorong
+    p.leftKnee.rotation.x = 0.16 + Math.max(0, -c) * 1.02 + Math.max(0, s) * 0.16;
+    p.rightKnee.rotation.x = 0.16 + Math.max(0, c) * 1.02 + Math.max(0, -s) * 0.16;
+    p.leftArm.rotation.x = -s * stride * 0.85;
+    p.rightArm.rotation.x = s * stride * 0.85;
+    p.leftElbow.rotation.x = -1.18;
+    p.rightElbow.rotation.x = -1.18;
+    p.torso.rotation.x = Math.min(0.38, speed * 0.042);
+    p.torso.rotation.y = p.feintTimer > 0 ? Math.sin(p.feintTimer * 28) * 0.55 : -s * 0.14;
+    // 2 pantulan per siklus langkah (seirama kaki kiri & kanan), tidak getar 4x
+    p.torso.position.y = 0.93 + Math.abs(s) * 0.045;
     p.headGroup.rotation.x = -p.torso.rotation.x * 0.55;
   } else {
     p.leftLeg.rotation.x *= 0.84;
@@ -1480,8 +1483,11 @@ export function renderCoreShout(state: ArenaSimState, req: CoreShoutRequest) {
   renderPlayerShout(state, req);
 }
 
+const SERVER_TICK_MS = 1000 / 60;
+
 type RemoteSnapEntry = {
   recvMs: number;
+  serverTimeMs: number;
   snap: CoreMatchSnapshot;
 };
 
@@ -1490,8 +1496,20 @@ type RemotePlayerSnap = CoreMatchSnapshot['players'][number];
 type RemoteSyncState = {
   buffer: RemoteSnapEntry[];
   lastSnapRef: CoreMatchSnapshot | null;
-  lastTick: number | null;
+  lastServerTimeMs: number | null;
   lastRecvMs: number;
+  lastAppliedSnap: CoreMatchSnapshot | null;
+  lastAppliedServerMs: number;
+  hasOffset: boolean;
+  serverOffsetMs: number;
+  renderServerTimeMs: number | null;
+  lastFrameMs: number;
+  dbgSnapCount: number;
+  dbgExtraFrames: number;
+  dbgBeforeFirstFrames: number;
+  dbgDriftSnaps: number;
+  dbgMaxFrameMs: number;
+  dbgMaxDriftMs: number;
   avgGapMs: number;
   jitterMs: number;
   renderDelayMs: number;
@@ -1500,6 +1518,8 @@ type RemoteSyncState = {
   prevFt: Map<number, number>;
   playerMapA: Map<number, RemotePlayerSnap>;
   playerMapB: Map<number, RemotePlayerSnap>;
+  playerSmooth: Map<number, { ex: number; ez: number; ptx: number; ptz: number }>;
+  ballSmooth: { ex: number; ey: number; ez: number; ptx: number; pty: number; ptz: number; init: boolean };
 };
 
 const remoteSyncMap = new WeakMap<ArenaSimState, RemoteSyncState>();
@@ -1510,25 +1530,144 @@ function getRemoteSync(state: ArenaSimState): RemoteSyncState {
     sync = {
       buffer: [],
       lastSnapRef: null,
-      lastTick: null,
+      lastServerTimeMs: null,
       lastRecvMs: 0,
-      avgGapMs: 36,
-      jitterMs: 14,
-      renderDelayMs: 90,
+      lastAppliedSnap: null,
+      lastAppliedServerMs: -1,
+      hasOffset: false,
+      serverOffsetMs: 0,
+      renderServerTimeMs: null,
+      lastFrameMs: 0,
+      dbgSnapCount: 0,
+      dbgExtraFrames: 0,
+      dbgBeforeFirstFrames: 0,
+      dbgDriftSnaps: 0,
+      dbgMaxFrameMs: 0,
+      dbgMaxDriftMs: 0,
+      avgGapMs: 50,
+      jitterMs: 8,
+      renderDelayMs: 130,
       prevKa: new Map(),
       prevSl: new Map(),
       prevFt: new Map(),
       playerMapA: new Map(),
       playerMapB: new Map(),
+      playerSmooth: new Map(),
+      ballSmooth: { ex: 0, ey: 0, ez: 0, ptx: 0, pty: 0, ptz: 0, init: false },
     };
     remoteSyncMap.set(state, sync);
   }
   return sync;
 }
 
+function getSnapServerTimeMs(snap: CoreMatchSnapshot, fallbackMs: number): number {
+  const rawTick = (snap as unknown as { tick?: unknown }).tick;
+  if (typeof rawTick === 'number' && Number.isFinite(rawTick) && rawTick > 0) {
+    return rawTick * SERVER_TICK_MS;
+  }
+  const rawSim = (snap as unknown as { simTimeSec?: unknown }).simTimeSec;
+  if (typeof rawSim === 'number' && Number.isFinite(rawSim) && rawSim > 0) {
+    return rawSim * 1000;
+  }
+  return fallbackMs;
+}
+
 /**
- * Menerapkan snapshot dari server WebSocket dengan adaptive interpolation buffer,
- * smoothing frame-rate independent, dan countdown timer lokal agar tidak melayang saat lag.
+ * Masukkan snapshot langsung saat paket WebSocket tiba (onmessage),
+ * agar urutan & timestamp tidak rusak oleh jeda requestAnimationFrame.
+ */
+export function pushRemoteSnapshot(
+  state: ArenaSimState,
+  snap: CoreMatchSnapshot,
+  reset = false,
+) {
+  const sync = getRemoteSync(state);
+  const nowMs = performance.now();
+  const serverTimeMs = getSnapServerTimeMs(snap, nowMs);
+
+  if (reset) {
+    sync.buffer.length = 0;
+    sync.lastSnapRef = null;
+    sync.lastServerTimeMs = null;
+    sync.lastRecvMs = 0;
+    sync.lastAppliedSnap = null;
+    sync.lastAppliedServerMs = -1;
+    sync.hasOffset = false;
+    sync.renderServerTimeMs = null;
+    sync.lastFrameMs = 0;
+    sync.dbgSnapCount = 0;
+    sync.dbgExtraFrames = 0;
+    sync.dbgBeforeFirstFrames = 0;
+    sync.dbgDriftSnaps = 0;
+    sync.dbgMaxFrameMs = 0;
+    sync.dbgMaxDriftMs = 0;
+    sync.prevKa.clear();
+    sync.prevSl.clear();
+    sync.prevFt.clear();
+    sync.playerSmooth.clear();
+    sync.ballSmooth.init = false;
+  } else if (snap === sync.lastSnapRef) {
+    return;
+  }
+
+  const serverRestarted =
+    sync.lastServerTimeMs !== null && serverTimeMs < sync.lastServerTimeMs - 200;
+  const longPause = sync.lastRecvMs > 0 && nowMs - sync.lastRecvMs > 1800;
+  if (serverRestarted || longPause) {
+    sync.buffer.length = 0;
+    sync.lastAppliedSnap = null;
+    sync.lastAppliedServerMs = -1;
+    sync.hasOffset = false;
+    sync.renderServerTimeMs = null;
+    sync.lastFrameMs = 0;
+    sync.prevKa.clear();
+    sync.prevSl.clear();
+    sync.prevFt.clear();
+    sync.playerSmooth.clear();
+    sync.ballSmooth.init = false;
+  } else if (sync.lastServerTimeMs !== null && serverTimeMs <= sync.lastServerTimeMs) {
+    // Abaikan paket out-of-order / duplikat tick
+    sync.lastSnapRef = snap;
+    return;
+  }
+
+  if (sync.lastRecvMs > 0) {
+    const rawGap = nowMs - sync.lastRecvMs;
+    if (rawGap >= 15 && rawGap <= 800) {
+      sync.avgGapMs = sync.avgGapMs * 0.82 + rawGap * 0.18;
+      const dev = Math.abs(rawGap - sync.avgGapMs);
+      sync.jitterMs = sync.jitterMs * 0.8 + dev * 0.2;
+    }
+  }
+
+  const sampleOffset = serverTimeMs - nowMs;
+  if (!sync.hasOffset || Math.abs(sampleOffset - sync.serverOffsetMs) > 600) {
+    sync.serverOffsetMs = sampleOffset;
+    sync.hasOffset = true;
+  } else if (sampleOffset > sync.serverOffsetMs) {
+    sync.serverOffsetMs += (sampleOffset - sync.serverOffsetMs) * 0.22;
+  } else {
+    sync.serverOffsetMs += (sampleOffset - sync.serverOffsetMs) * 0.03;
+  }
+
+  sync.lastRecvMs = nowMs;
+  sync.lastServerTimeMs = serverTimeMs;
+  sync.lastSnapRef = snap;
+  sync.dbgSnapCount += 1;
+  sync.buffer.push({ recvMs: nowMs, serverTimeMs, snap });
+  if (sync.renderServerTimeMs === null) {
+    sync.renderServerTimeMs = serverTimeMs - sync.renderDelayMs;
+  }
+
+  // Simpan maks ~2 detik riwayat agar tidak memakan memori
+  while (sync.buffer.length > 40) {
+    sync.buffer.shift();
+  }
+}
+
+/**
+ * Menerapkan snapshot dari server WebSocket dengan jam interpolasi server yang konstan
+ * (bebas lonjakan kecepatan & animasi kaki melayang).
  */
 export function applyRemoteSnapshotFrame(
   state: ArenaSimState,
@@ -1540,72 +1679,110 @@ export function applyRemoteSnapshotFrame(
   const clampedDt = Math.min(0.05, Math.max(0.001, frameDt));
   const nowMs = performance.now();
   const sync = getRemoteSync(state);
-  const rawTick = (snap as unknown as { tick?: unknown }).tick;
-  const numericTick = typeof rawTick === 'number' ? rawTick : null;
 
-  let isNewSnap = false;
+  // Fallback jika pemanggil belum memanggil pushRemoteSnapshot di onSnapshot
   if (snap !== sync.lastSnapRef) {
-    // Reset buffer jika reconnect atau server restart dari tick awal
-    const serverRestarted = numericTick !== null && sync.lastTick !== null && numericTick < sync.lastTick - 10;
-    const longPause = sync.lastRecvMs > 0 && nowMs - sync.lastRecvMs > 1500;
-    if (serverRestarted || longPause) {
-      sync.buffer.length = 0;
-      sync.prevKa.clear();
-      sync.prevSl.clear();
-      sync.prevFt.clear();
-    }
-
-    const isDupTick = numericTick !== null && sync.lastTick !== null && numericTick === sync.lastTick;
-    if (!isDupTick) {
-      isNewSnap = true;
-      if (sync.lastRecvMs > 0) {
-        const rawGap = nowMs - sync.lastRecvMs;
-        if (rawGap >= 10 && rawGap <= 1000) {
-          sync.avgGapMs = sync.avgGapMs * 0.8 + rawGap * 0.2;
-          const dev = Math.abs(rawGap - sync.avgGapMs);
-          sync.jitterMs = sync.jitterMs * 0.8 + dev * 0.2;
-        }
-      }
-      sync.lastRecvMs = nowMs;
-      sync.buffer.push({ recvMs: nowMs, snap });
-    }
-    sync.lastSnapRef = snap;
-    if (numericTick !== null) sync.lastTick = numericTick;
+    pushRemoteSnapshot(state, snap);
   }
 
-  // Adaptasi delay render pelan-pelan agar gerakan konstan meski ada jitter tunnel
-  const targetDelay = Math.max(65, Math.min(180, sync.avgGapMs * 1.45 + sync.jitterMs * 0.85));
-  sync.renderDelayMs += (targetDelay - sync.renderDelayMs) * (1 - Math.exp(-2.2 * clampedDt));
+  if (sync.buffer.length === 0) return;
 
-  const renderTime = nowMs - sync.renderDelayMs;
-  while (
-    sync.buffer.length > 18 ||
-    (sync.buffer.length > 2 && sync.buffer[1].recvMs < renderTime - 250)
-  ) {
+  const rawFrameMs = sync.lastFrameMs > 0 ? Math.max(0, nowMs - sync.lastFrameMs) : clampedDt * 1000;
+  sync.lastFrameMs = nowMs;
+  const wallDtMs = Math.min(500, rawFrameMs);
+  if (rawFrameMs <= 1000 && rawFrameMs > sync.dbgMaxFrameMs) {
+    sync.dbgMaxFrameMs = rawFrameMs;
+  }
+
+  // Delay buffer stabil & adaptasi pelan supaya kecepatan lari tidak mengayun pelan-kencang
+  const targetDelay = Math.max(125, Math.min(280, sync.avgGapMs * 2.1 + sync.jitterMs * 1.4));
+  const delayRate = targetDelay > sync.renderDelayMs ? 1.0 : 0.3;
+  sync.renderDelayMs += (targetDelay - sync.renderDelayMs) * (1 - Math.exp(-delayRate * clampedDt));
+
+  const latest = sync.buffer[sync.buffer.length - 1];
+  const estServerNow = sync.hasOffset ? nowMs + sync.serverOffsetMs : latest.serverTimeMs;
+  const targetRenderMs = estServerNow - sync.renderDelayMs;
+
+  if (sync.renderServerTimeMs === null) {
+    sync.renderServerTimeMs = targetRenderMs;
+  } else {
+    const driftMs = targetRenderMs - sync.renderServerTimeMs;
+    if (Math.abs(driftMs) < 1500 && Math.abs(driftMs) > sync.dbgMaxDriftMs) {
+      sync.dbgMaxDriftMs = Math.abs(driftMs);
+    }
+    if (Math.abs(driftMs) > 350 || rawFrameMs > 450) {
+      sync.renderServerTimeMs = targetRenderMs;
+      sync.dbgDriftSnaps += 1;
+    } else {
+      // Pakai wallDtMs (bukan clampedDt) supaya FPS drop tidak bikin slow-mo lalu lompat
+      const maxCorr = wallDtMs * 0.04;
+      const corr = Math.max(-maxCorr, Math.min(maxCorr, driftMs * 0.06));
+      sync.renderServerTimeMs += wallDtMs + corr;
+    }
+  }
+
+  const renderMs = sync.renderServerTimeMs;
+  while (sync.buffer.length > 2 && sync.buffer[1].serverTimeMs < renderMs - 250) {
     sync.buffer.shift();
   }
 
-  const latest = sync.buffer[sync.buffer.length - 1] ?? { recvMs: nowMs, snap };
   let entryA: RemoteSnapEntry | null = null;
   let entryB: RemoteSnapEntry | null = null;
   let u = 1;
   if (sync.buffer.length >= 2) {
     for (let i = sync.buffer.length - 2; i >= 0; i -= 1) {
-      if (sync.buffer[i].recvMs <= renderTime) {
+      if (sync.buffer[i].serverTimeMs <= renderMs) {
         entryA = sync.buffer[i];
         entryB = sync.buffer[i + 1];
-        const span = Math.max(1, entryB.recvMs - entryA.recvMs);
-        u = Math.max(0, Math.min(1, (renderTime - entryA.recvMs) / span));
+        const span = Math.max(1, entryB.serverTimeMs - entryA.serverTimeMs);
+        u = Math.max(0, Math.min(1, (renderMs - entryA.serverTimeMs) / span));
         break;
       }
     }
   }
-  const hasBracket = entryA !== null && entryB !== null && renderTime <= entryB.recvMs;
-  const isStale = nowMs - latest.recvMs > 260;
 
-  // Ekstrapolasi halus terbatas (maks ~0.14 dtk) saat buffer kosong karena paket telat
-  const rawExtraSec = Math.max(0, (renderTime - latest.recvMs) / 1000);
+  const hasBracket = entryA !== null && entryB !== null && renderMs <= entryB.serverTimeMs;
+  const isBeforeFirst = !hasBracket && renderMs < sync.buffer[0].serverTimeMs;
+  const isStale = nowMs - latest.recvMs > 300;
+  const isInitialSingle = sync.buffer.length === 1;
+  const activeEntry = hasBracket && entryB ? entryB : isBeforeFirst ? sync.buffer[0] : latest;
+  const activeSnap = activeEntry.snap;
+  const isActiveChanged =
+    activeSnap !== sync.lastAppliedSnap ||
+    activeEntry.serverTimeMs !== sync.lastAppliedServerMs;
+  sync.lastAppliedSnap = activeSnap;
+  sync.lastAppliedServerMs = activeEntry.serverTimeMs;
+
+  // Ekstrapolasi sangat terbatas saat paket benar-benar telat datang
+  const rawExtraSec = Math.max(0, (renderMs - latest.serverTimeMs) / 1000);
   const dampedExtraSec = 0.14 * (1 - Math.exp(-rawExtraSec / 0.14));
+
+  if (rawExtraSec > 0) sync.dbgExtraFrames += 1;
+  if (isBeforeFirst) sync.dbgBeforeFirstFrames += 1;
+
+  const dbg = globalThis as unknown as { __MP_DEBUG__?: Record<string, number> };
+  const prevDbg = dbg.__MP_DEBUG__;
+  if (!prevDbg || nowMs - (prevDbg.lastMs ?? 0) >= 250) {
+    dbg.__MP_DEBUG__ = {
+      lastMs: Math.round(nowMs),
+      fps: Math.round(1000 / Math.max(1, rawFrameMs)),
+      rawFrameMs: Math.round(rawFrameMs),
+      maxFrameMs: Math.round(sync.dbgMaxFrameMs),
+      driftMs: Math.round(targetRenderMs - renderMs),
+      maxDriftMs: Math.round(sync.dbgMaxDriftMs),
+      snaps: sync.dbgSnapCount,
+      bufLen: sync.buffer.length,
+      gapMs: Math.round(sync.avgGapMs),
+      jitterMs: Math.round(sync.jitterMs),
+      delayMs: Math.round(sync.renderDelayMs),
+      bracket: hasBracket ? 1 : 0,
+      beforeFirst: sync.dbgBeforeFirstFrames,
+      extraFrames: sync.dbgExtraFrames,
+      extraMs: Math.round(rawExtraSec * 1000),
+      driftSnaps: sync.dbgDriftSnaps,
+      stale: isStale ? 1 : 0,
+    };
+  }
 
   sync.playerMapA.clear();
   sync.playerMapB.clear();
@@ -1620,7 +1797,8 @@ export function applyRemoteSnapshotFrame(
     }
   }
 
-  const smooth = 1 - Math.exp(-22 * clampedDt);
+  const recoverAlpha = 1 - Math.exp(-12 * clampedDt);
+  const animAlpha = 1 - Math.exp(-18 * clampedDt);
 
   // Sinkronkan kontrol pemain lokal
   if (localPlayerIndex !== null && state.players[localPlayerIndex]) {
@@ -1628,15 +1806,14 @@ export function applyRemoteSnapshotFrame(
     state.core.controlledPlayer = state.core.players[localPlayerIndex] ?? null;
   }
 
-  // Countdown selebrasi lokal agar tidak nyangkut melompat di udara saat lag
-  if (isNewSnap) {
-    state.celebrationTimer = snap.celebrationTimer;
+  if (isActiveChanged) {
+    state.celebrationTimer = activeSnap.celebrationTimer;
   } else {
     state.celebrationTimer = Math.max(0, state.celebrationTimer - clampedDt);
   }
 
-  for (let i = 0; i < latest.snap.players.length; i += 1) {
-    const sp = latest.snap.players[i];
+  for (let i = 0; i < activeSnap.players.length; i += 1) {
+    const sp = activeSnap.players[i];
     const vp = state.players[sp.i];
     if (!vp) continue;
 
@@ -1645,6 +1822,7 @@ export function applyRemoteSnapshotFrame(
     let targetF = sp.f;
     let targetVx = sp.vx;
     let targetVz = sp.vz;
+    let targetAs = isStale ? 0 : sp.as;
 
     if (hasBracket) {
       const pA = sync.playerMapA.get(sp.i);
@@ -1655,10 +1833,12 @@ export function applyRemoteSnapshotFrame(
           targetX = pB.x;
           targetZ = pB.z;
           targetF = pB.f;
+          targetAs = pB.as;
         } else {
           targetX = pA.x + (pB.x - pA.x) * u;
           targetZ = pA.z + (pB.z - pA.z) * u;
           targetF = lerpAngle(pA.f, pB.f, u);
+          targetAs = pA.as + (pB.as - pA.as) * u;
         }
         targetVx = pA.vx + (pB.vx - pA.vx) * u;
         targetVz = pA.vz + (pB.vz - pA.vz) * u;
@@ -1666,30 +1846,52 @@ export function applyRemoteSnapshotFrame(
         targetX = pB.x;
         targetZ = pB.z;
         targetF = pB.f;
+        targetAs = pB.as;
       }
-    } else if (rawExtraSec > 0) {
+    } else if (!isInitialSingle && rawExtraSec > 0) {
       targetX = sp.x + sp.vx * dampedExtraSec;
       targetZ = sp.z + sp.vz * dampedExtraSec;
     }
 
-    const prevX = vp.x;
-    const prevZ = vp.z;
-    const distJump = Math.hypot(targetX - vp.x, targetZ - vp.z);
-    if (distJump > 8.0) {
+    const errDecay = Math.exp(-12 * clampedDt);
+    let ps = sync.playerSmooth.get(sp.i);
+    if (!ps || isInitialSingle) {
+      ps = { ex: 0, ez: 0, ptx: targetX, ptz: targetZ };
+      sync.playerSmooth.set(sp.i, ps);
       vp.x = targetX;
       vp.z = targetZ;
       vp.facing = targetF;
     } else {
-      vp.x += (targetX - vp.x) * smooth;
-      vp.z += (targetZ - vp.z) * smooth;
-      vp.facing = lerpAngle(vp.facing, targetF, smooth);
+      const segJump = Math.hypot(targetX - ps.ptx, targetZ - ps.ptz);
+      if (segJump > 8.0) {
+        ps.ex = 0;
+        ps.ez = 0;
+        vp.facing = targetF;
+      } else {
+        const maxStep = Math.max(0.22, Math.hypot(targetVx, targetVz) * Math.max(clampedDt, wallDtMs / 1000) * 2.0 + 0.12);
+        if (segJump > maxStep) {
+          ps.ex = vp.x - targetX;
+          ps.ez = vp.z - targetZ;
+        }
+        ps.ex *= errDecay;
+        ps.ez *= errDecay;
+        if (Math.abs(ps.ex) < 0.002) ps.ex = 0;
+        if (Math.abs(ps.ez) < 0.002) ps.ez = 0;
+        vp.facing = lerpAngle(vp.facing, targetF, recoverAlpha);
+      }
+      ps.ptx = targetX;
+      ps.ptz = targetZ;
+      vp.x = targetX + ps.ex;
+      vp.z = targetZ + ps.ez;
     }
+    const err = Math.hypot(targetX - vp.x, targetZ - vp.z);
+
     vp.vx = targetVx;
     vp.vz = targetVz;
     vp.stamina = sp.st;
 
-    // Update timer aksi hanya saat ada aksi baru/selesai; sisanya hitung mundur lokal
-    if (isNewSnap) {
+    // Timer aksi mengikuti snapshot aktif; tidak double-decrement untuk model GLB (p.mixer)
+    if (isActiveChanged) {
       const prevKa = sync.prevKa.get(sp.i) ?? 0;
       const prevSl = sync.prevSl.get(sp.i) ?? 0;
       const prevFt = sync.prevFt.get(sp.i) ?? 0;
@@ -1712,22 +1914,23 @@ export function applyRemoteSnapshotFrame(
       sync.prevSl.set(sp.i, sp.sl);
       sync.prevFt.set(sp.i, sp.ft);
     } else {
-      vp.kickAnimTimer = Math.max(0, vp.kickAnimTimer - clampedDt);
+      if (!vp.mixer) {
+        vp.kickAnimTimer = Math.max(0, vp.kickAnimTimer - clampedDt);
+      }
       vp.slideTimer = Math.max(0, vp.slideTimer - clampedDt);
       vp.feintTimer = Math.max(0, vp.feintTimer - clampedDt);
     }
 
-    // Kecepatan animasi kaki mengikuti gerak visual asli (anti ngesot/melayang)
-    const visSpeed = distJump > 8.0 ? 0 : Math.hypot(vp.x - prevX, vp.z - prevZ) / clampedDt;
-    const targetAnimSpeed =
-      distJump > 8.0
-        ? 0
-        : Math.min(12, Math.max(visSpeed * 0.92, (isStale ? 0 : sp.as) * 0.35));
-    vp.animSpeed += (targetAnimSpeed - vp.animSpeed) * (1 - Math.exp(-14 * clampedDt));
+    // Animasi kaki langsung mengikuti kecepatan interpolasi server (bukan visSpeed liar)
+    if (isInitialSingle || err > 8.0) {
+      vp.animSpeed = targetAs;
+    } else {
+      vp.animSpeed += (targetAs - vp.animSpeed) * animAlpha;
+    }
     if (vp.animSpeed < 0.08) vp.animSpeed = 0;
 
     const isCelebrating = state.celebrationTimer > 0 && sp.ac;
-    const isThrowIn = Boolean(latest.snap.restart) && sp.at;
+    const isThrowIn = Boolean(activeSnap.restart) && sp.at;
     vp.animCelebrating = isCelebrating;
     vp.animThrowIn = isThrowIn;
 
@@ -1736,12 +1939,12 @@ export function applyRemoteSnapshotFrame(
     animateLimbs(vp, vp.animSpeed, clampedDt, isCelebrating, isThrowIn);
   }
 
-  // Interpolasi bola & bayangan
-  let targetBx = latest.snap.ball.x;
-  let targetBy = Math.max(0, latest.snap.ball.y);
-  let targetBz = latest.snap.ball.z;
-  let targetRotX = latest.snap.ball.rotX;
-  let targetRotZ = latest.snap.ball.rotZ;
+  // Interpolasi bola & bayangan dengan jam server yang sama
+  let targetBx = activeSnap.ball.x;
+  let targetBy = Math.max(0, activeSnap.ball.y);
+  let targetBz = activeSnap.ball.z;
+  let targetRotX = activeSnap.ball.rotX;
+  let targetRotZ = activeSnap.ball.rotZ;
 
   if (hasBracket && entryA && entryB) {
     const segBJump = Math.hypot(
@@ -1761,28 +1964,63 @@ export function applyRemoteSnapshotFrame(
       targetRotX = lerpAngle(entryA.snap.ball.rotX, entryB.snap.ball.rotX, u);
       targetRotZ = lerpAngle(entryA.snap.ball.rotZ, entryB.snap.ball.rotZ, u);
     }
-  } else if (rawExtraSec > 0) {
-    targetBx = latest.snap.ball.x + latest.snap.ball.vx * dampedExtraSec;
-    targetBz = latest.snap.ball.z + latest.snap.ball.vz * dampedExtraSec;
+  } else if (!isInitialSingle && rawExtraSec > 0) {
+    targetBx = activeSnap.ball.x + activeSnap.ball.vx * dampedExtraSec;
+    targetBz = activeSnap.ball.z + activeSnap.ball.vz * dampedExtraSec;
   }
 
-  const bJump = Math.hypot(targetBx - state.ballX, targetBz - state.ballZ);
-  if (bJump > 8.0) {
+  const bErrDecay = Math.exp(-12 * clampedDt);
+  const bs = sync.ballSmooth;
+  if (!bs.init || isInitialSingle) {
+    bs.init = true;
+    bs.ex = 0;
+    bs.ey = 0;
+    bs.ez = 0;
+    bs.ptx = targetBx;
+    bs.pty = targetBy;
+    bs.ptz = targetBz;
     state.ballX = targetBx;
     state.ballY = targetBy;
     state.ballZ = targetBz;
+    state.ballMesh.rotation.x = targetRotX;
+    state.ballMesh.rotation.z = targetRotZ;
   } else {
-    state.ballX += (targetBx - state.ballX) * smooth;
-    state.ballY += (targetBy - state.ballY) * smooth;
-    state.ballZ += (targetBz - state.ballZ) * smooth;
+    const bSegJump = Math.hypot(targetBx - bs.ptx, targetBz - bs.ptz);
+    if (bSegJump > 8.0) {
+      bs.ex = 0;
+      bs.ey = 0;
+      bs.ez = 0;
+      state.ballMesh.rotation.x = targetRotX;
+      state.ballMesh.rotation.z = targetRotZ;
+    } else {
+      const bSpeed = Math.hypot(activeSnap.ball.vx, activeSnap.ball.vz);
+      const bMaxStep = Math.max(0.28, bSpeed * Math.max(clampedDt, wallDtMs / 1000) * 2.0 + 0.16);
+      if (bSegJump > bMaxStep) {
+        bs.ex = state.ballX - targetBx;
+        bs.ey = state.ballY - targetBy;
+        bs.ez = state.ballZ - targetBz;
+      }
+      bs.ex *= bErrDecay;
+      bs.ey *= bErrDecay;
+      bs.ez *= bErrDecay;
+      if (Math.abs(bs.ex) < 0.002) bs.ex = 0;
+      if (Math.abs(bs.ey) < 0.002) bs.ey = 0;
+      if (Math.abs(bs.ez) < 0.002) bs.ez = 0;
+      state.ballMesh.rotation.x = lerpAngle(state.ballMesh.rotation.x, targetRotX, recoverAlpha);
+      state.ballMesh.rotation.z = lerpAngle(state.ballMesh.rotation.z, targetRotZ, recoverAlpha);
+    }
+    bs.ptx = targetBx;
+    bs.pty = targetBy;
+    bs.ptz = targetBz;
+    state.ballX = targetBx + bs.ex;
+    state.ballY = Math.max(0, targetBy + bs.ey);
+    state.ballZ = targetBz + bs.ez;
   }
-  state.ballVx = latest.snap.ball.vx;
-  state.ballVy = latest.snap.ball.vy;
-  state.ballVz = latest.snap.ball.vz;
-  state.ballSpinCurve = latest.snap.ball.curve;
+  state.ballVx = activeSnap.ball.vx;
+  state.ballVy = activeSnap.ball.vy;
+  state.ballVz = activeSnap.ball.vz;
+  state.ballSpinCurve = activeSnap.ball.curve;
   state.ballMesh.position.set(state.ballX, state.ballY, state.ballZ);
-  state.ballMesh.rotation.x = lerpAngle(state.ballMesh.rotation.x, targetRotX, smooth);
-  state.ballMesh.rotation.z = lerpAngle(state.ballMesh.rotation.z, targetRotZ, smooth);
   state.ballShadow.position.set(state.ballX, 0.03, state.ballZ);
   const hScale = Math.max(0.45, 1 - state.ballY * 0.08);
   state.ballShadow.scale.set(hScale, hScale, 1);

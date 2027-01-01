@@ -58,6 +58,7 @@ import {
   createArenaSimulation,
   stepArenaSimulation,
   applyRemoteSnapshotFrame,
+  pushRemoteSnapshot,
   renderCoreShout,
   type GoalEvent,
   type RestartEvent,
@@ -863,6 +864,7 @@ export function Arena3DKampung({
             remoteJersey = w.jerseyNumber;
             remoteOnline = w.playersOnline;
             remoteSnap = w.snapshot;
+            pushRemoteSnapshot(sim, w.snapshot, true);
             sim.povDirX = w.assignedTeam === 'B' ? -1 : 1;
             setMpBadge({ online: remoteOnline, team: remoteTeam, jersey: remoteJersey, pingMs: remotePing });
             if (Array.isArray(w.scorers)) {
@@ -873,6 +875,7 @@ export function Arena3DKampung({
           },
           onSnapshot: (snap, hudExtra, online, _live, snapScorers) => {
             remoteSnap = snap;
+            pushRemoteSnapshot(sim, snap);
             remoteHudExtra = hudExtra;
             remoteOnline = online;
             matchSecondsRef.current = snap.matchTimeSec;
@@ -995,7 +998,7 @@ export function Arena3DKampung({
       composer.setPixelRatio(dpr);
       composer.setSize(width, height);
       composer.addPass(new RenderPass(scene, camera));
-      bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.16, 0.5, 0.88);
+      bloomPass = new UnrealBloomPass(new THREE.Vector2(Math.max(1, Math.floor(width * 0.5)), Math.max(1, Math.floor(height * 0.5))), 0.16, 0.5, 0.88);
       composer.addPass(bloomPass);
       composer.addPass(new OutputPass());
       const colorGradePass = new ShaderPass(GoldenHourColorGradeShader);
@@ -1210,7 +1213,7 @@ export function Arena3DKampung({
         camera.updateProjectionMatrix();
         renderer.setSize(w, h);
         composer?.setSize(w, h);
-        bloomPass?.setSize(w, h);
+        bloomPass?.setSize(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
       }
     });
     resizeObserver.observe(container);
@@ -1652,9 +1655,10 @@ export function Arena3DKampung({
           targetFov = 48;
         }
 
-        const smooth = 1 - Math.exp(-3.4 * dt);
-        camera.position.lerp(desiredPos, preset === 'first-person' ? 0.68 : (smooth));
-        currentTarget.lerp(desiredTarget, smooth);
+        const smooth = 1 - Math.exp(-4.6 * dt);
+        const targetSmooth = 1 - Math.exp(-6.2 * dt);
+        camera.position.lerp(desiredPos, preset === 'first-person' ? 0.68 : smooth);
+        currentTarget.lerp(desiredTarget, targetSmooth);
 
         if (shakeTimer > 0) {
           shakeTimer = Math.max(0, shakeTimer - dt);

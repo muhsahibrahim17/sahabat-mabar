@@ -276,6 +276,8 @@ export function createMultiplayerClient(opts: MultiplayerClientOptions): Multipl
         input.tackleTriggered ||
         input.requestPassTriggered ||
         input.feintTriggered;
+      // Lewati update gerak kontinu jika antrean kirim WS sedang menumpuk (anti-bufferbloat)
+      if (!hasOneShot && ws.bufferedAmount > 4096) return;
       // Kirim kontinu ~25 Hz (40ms), tapi one-shot trigger langsung dikirim seketika!
       if (!hasOneShot && nowMs - lastSendMs < 40) return;
       lastSendMs = nowMs;

@@ -206,6 +206,8 @@ export function createRoomManager(config = {}) {
 
       room.accum += dt;
       const stepSec = room.mode.stepSec;
+      let shouldSnap = false;
+      let snapJustEnded = false;
       while (room.accum >= stepSec) {
         room.accum -= stepSec;
         if (room.mode.isEnded()) {
@@ -215,8 +217,12 @@ export function createRoomManager(config = {}) {
         const out = room.mode.step(room.isLive);
         if (out.events) broadcast(room, out.events);
         if (out.shouldSnapshot) {
-          broadcast(room, room.mode.buildSnapshotPacket(room.clients.size, room.isLive, out.justEnded));
+          shouldSnap = true;
+          if (out.justEnded) snapJustEnded = true;
         }
+      }
+      if (shouldSnap) {
+        broadcast(room, room.mode.buildSnapshotPacket(room.clients.size, room.isLive, snapJustEnded));
       }
     }
   }

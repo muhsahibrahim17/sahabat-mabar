@@ -6,7 +6,7 @@ import { listSupportedModes } from './modes/registry.mjs';
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '0.0.0.0';
 const MAX_ROOMS = Number(process.env.MAX_ROOMS || 50);
-const SNAPSHOT_EVERY_TICKS = Number(process.env.SNAPSHOT_EVERY_TICKS || 3);
+const SNAPSHOT_EVERY_TICKS = Number(process.env.SNAPSHOT_EVERY_TICKS || 2);
 
 const allowedOriginsRaw = (process.env.ALLOWED_ORIGINS || '').trim();
 const allowedOrigins =
@@ -66,6 +66,7 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocketServer({
   server,
+  perMessageDeflate: false,
   maxPayload: 16 * 1024,
   verifyClient: ({ req }, done) => {
     if (!isOriginAllowed(req.headers.origin)) {
@@ -76,7 +77,8 @@ const wss = new WebSocketServer({
   },
 });
 
-wss.on('connection', (ws) => {
+wss.on('connection', (ws, req) => {
+  req.socket?.setNoDelay?.(true);
   manager.attachConnection(ws);
 });
 

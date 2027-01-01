@@ -21,11 +21,11 @@ import { MiniArenaPreview } from '../components/lobby/MiniArenaPreview';
 import { LobbySquadList } from '../components/lobby/LobbySquadList';
 import { LobbyQuickChat } from '../components/lobby/LobbyQuickChat';
 import { useLobbyCountdown } from '../hooks/useLobbyCountdown';
+import { useAdminAuth } from '../lib/adminAuth';
 import {
   addLobbyMessage,
   checkInTicket,
   formatRupiah,
-  loadAdminAuth,
   loadLobbyMessages,
   loadMyTicket,
   loadSession,
@@ -66,7 +66,7 @@ export function RoomLobbyPage() {
   const lastBeepSecRef = useRef<number | null>(null);
   const prevExpiredRef = useRef<boolean>(false);
 
-  const adminAuth = loadAdminAuth();
+  const { auth: adminAuth } = useAdminAuth();
   const isAdmin = Boolean(adminAuth);
 
   useEffect(() => {

@@ -10,42 +10,55 @@ import {
   EyeOff,
   AlertCircle,
   Info,
-  Sparkles,
+  Loader2,
+  LogOut,
 } from 'lucide-react';
-import {
-  DEMO_ADMIN_EMAIL,
-  DEMO_ADMIN_PASSWORD,
-  loadAdminAuth,
-  loginAdminDemo,
-} from '../lib/mabarStore';
+import { signInAdmin, signOutAdmin, useAdminAuth } from '../lib/adminAuth';
+import { isSupabaseConfigured } from '../lib/supabase';
 
 export function AdminLoginPage() {
   const navigate = useNavigate();
+  const { status, email: activeEmail, isAnonymous } = useAdminAuth();
   const [logoFailed, setLogoFailed] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  if (loadAdminAuth()) {
+  if (status === 'admin') {
     return <Navigate to="/admin" replace />;
   }
 
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    const res = loginAdminDemo(email, password);
-    if (!res.ok) {
-      setErrorMsg(res.error ?? 'Gagal masuk.');
-      return;
-    }
+  if (status === 'loading' && !submitting) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#0b0f17] p-4 text-slate-200">
+        <div className="flex items-center gap-3 rounded-2xl border border-slate-800 bg-[#131a26] px-5 py-4 text-sm font-semibold">
+          <Loader2 className="h-4 w-4 animate-spin text-orange-400" />
+          <span>Memeriksa sesi admin...</span>
+        </div>
+      </div>
+    );
+  }
+
+  const submitLogin = async () => {
     setErrorMsg('');
-    navigate('/admin', { replace: true });
+    setSubmitting(true);
+    try {
+      const res = await signInAdmin(email, password);
+      if (!res.ok) {
+        setErrorMsg(res.error ?? 'Gagal masuk.');
+        return;
+      }
+      navigate('/admin', { replace: true });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleFillDemo = () => {
-    setEmail(DEMO_ADMIN_EMAIL);
-    setPassword(DEMO_ADMIN_PASSWORD);
-    setErrorMsg('');
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void submitLogin();
   };
 
   return (
@@ -89,6 +102,60 @@ export function AdminLoginPage() {
             </p>
           </div>
 
+          {!isSupabaseConfigured && (
+            <div className="mt-5 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-[11px] leading-relaxed text-amber-100">
+              <div className="flex items-start gap-2">
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <div className="space-y-1">
+                  <p className="font-bold text-amber-200">
+                    Supabase Auth Belum Dikonfigurasi
+                  </p>
+                  <p className="text-amber-100/85">
+                    Login demo lokal sudah dicabut demi keamanan. Salin{' '}
+                    <code className="rounded bg-black/30 px-1 py-0.5 font-mono text-amber-200">
+                      .env.example
+                    </code>{' '}
+                    menjadi{' '}
+                    <code className="rounded bg-black/30 px-1 py-0.5 font-mono text-amber-200">
+                      .env
+                    </code>
+                    , isi{' '}
+                    <code className="rounded bg-black/30 px-1 py-0.5 font-mono text-amber-200">
+                      VITE_SUPABASE_URL
+                    </code>{' '}
+                    &amp;{' '}
+                    <code className="rounded bg-black/30 px-1 py-0.5 font-mono text-amber-200">
+                      VITE_SUPABASE_ANON_KEY
+                    </code>
+                    , jalankan migrasi SQL, lalu restart{' '}
+                    <code className="rounded bg-black/30 px-1 py-0.5 font-mono text-amber-200">
+                      npm run dev
+                    </code>
+                    .
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {isSupabaseConfigured && status === 'forbidden' && !isAnonymous && activeEmail && (
+            <div className="mt-5 flex items-center justify-between gap-2 rounded-2xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-[11px] text-rose-200">
+              <span className="truncate">
+                Sesi aktif <span className="font-mono">{activeEmail}</span> bukan admin.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  void signOutAdmin();
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-400/40 px-2 py-1 font-bold text-rose-100 transition hover:bg-rose-500/20"
+              >
+                <LogOut className="h-3 w-3" />
+                <span>Keluar</span>
+              </button>
+            </div>
+          )}
+
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
             {errorMsg && (
               <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-300">
@@ -109,11 +176,13 @@ export function AdminLoginPage() {
                 <input
                   id="admin-email"
                   type="email"
+                  autoComplete="email"
                   required
+                  disabled={!isSupabaseConfigured || submitting}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="admin@sahabatmabar.id"
-                  className="w-full rounded-xl border border-slate-700 bg-[#0b0f17] py-2.5 pl-10 pr-3.5 text-sm text-white placeholder:text-slate-500 focus:border-orange-500 focus:outline-none"
+                  placeholder="nama@domain.com"
+                  className="w-full rounded-xl border border-slate-700 bg-[#0b0f17] py-2.5 pl-10 pr-4 text-sm text-white placeholder:text-slate-500 focus:border-orange-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
                 />
               </div>
             </div>
@@ -130,11 +199,13 @@ export function AdminLoginPage() {
                 <input
                   id="admin-password"
                   type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
                   required
+                  disabled={!isSupabaseConfigured || submitting}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Masukkan password"
-                  className="w-full rounded-xl border border-slate-700 bg-[#0b0f17] py-2.5 pl-10 pr-10 text-sm text-white placeholder:text-slate-500 focus:border-orange-500 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-700 bg-[#0b0f17] py-2.5 pl-10 pr-10 text-sm text-white placeholder:text-slate-500 focus:border-orange-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
                 />
                 <button
                   type="button"
@@ -153,34 +224,35 @@ export function AdminLoginPage() {
 
             <button
               type="submit"
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-orange-500 px-4 py-3 text-sm font-black text-white shadow-lg shadow-orange-500/20 transition hover:bg-orange-400"
+              disabled={!isSupabaseConfigured || submitting}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-orange-500 px-4 py-3 text-sm font-black text-white shadow-lg shadow-orange-500/20 transition hover:bg-orange-400 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              <ShieldCheck className="h-4 w-4" />
-              <span>Masuk ke Panel Admin</span>
+              {submitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Memverifikasi...</span>
+                </>
+              ) : (
+                <>
+                  <ShieldCheck className="h-4 w-4" />
+                  <span>Masuk ke Panel Admin</span>
+                </>
+              )}
             </button>
           </form>
 
-          <div className="mt-5 rounded-2xl border border-dashed border-slate-700 bg-[#0b0f17]/70 p-3.5">
-            <div className="flex items-start gap-2 text-[11px] leading-relaxed text-slate-400">
-              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-              <div className="space-y-1">
-                <p className="font-bold text-slate-200">
-                  Mode Preview Lokal (sebelum Supabase Auth)
-                </p>
-                <p className="font-mono text-[11px] text-orange-300">
-                  {DEMO_ADMIN_EMAIL} &bull; {DEMO_ADMIN_PASSWORD}
+          {isSupabaseConfigured && (
+            <div className="mt-5 rounded-2xl border border-dashed border-slate-700 bg-[#0b0f17]/70 p-3.5 text-[11px] leading-relaxed text-slate-400">
+              <div className="flex items-start gap-2">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-400" />
+                <p>
+                  Login diverifikasi melalui Supabase Auth dan wajib memiliki{' '}
+                  <code className="font-mono text-orange-300">role = &apos;admin&apos;</code>{' '}
+                  di tabel <code className="font-mono text-slate-200">public.profiles</code>.
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={handleFillDemo}
-              className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 py-1.5 text-[11px] font-bold text-slate-200 transition hover:border-orange-400/60 hover:text-orange-300"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-orange-400" />
-              <span>Isi Otomatis Akun Preview</span>
-            </button>
-          </div>
+          )}
         </div>
       </div>
     </div>

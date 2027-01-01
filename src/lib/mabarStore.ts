@@ -1,6 +1,5 @@
 import { GAMES_CATALOG, createDemoSession } from '../data/games';
 import type {
-  AdminAccountSession,
   GameId,
   GameItem,
   LobbyChatMessage,
@@ -12,15 +11,10 @@ import type {
 const SESSION_STORAGE_KEY = 'sahabat_mabar_session_v1';
 const TICKETS_STORAGE_KEY = 'sahabat_mabar_tickets_v1';
 const MY_TICKET_STORAGE_KEY = 'sahabat_mabar_demo_ticket';
-const ADMIN_AUTH_STORAGE_KEY = 'sahabat_mabar_admin_auth_v1';
 const LOBBY_CHAT_STORAGE_KEY = 'sahabat_mabar_lobby_chat_v1';
 const STORE_EVENT_NAME = 'sahabat-mabar-store-updated';
 
 const MAX_CHAT_MESSAGES = 60;
-
-// Kredensial khusus preview lokal sebelum Supabase Auth dipasang
-export const DEMO_ADMIN_EMAIL = 'admin@sahabatmabar.id';
-export const DEMO_ADMIN_PASSWORD = 'mabar2026';
 
 const SAMPLE_NAMES = [
   'Rama Wijaya',
@@ -612,40 +606,3 @@ export function addLobbyMessage(payload: {
   return newMsg;
 }
 
-export function loadAdminAuth(): AdminAccountSession | null {
-  try {
-    const raw = window.localStorage.getItem(ADMIN_AUTH_STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as AdminAccountSession) : null;
-  } catch {
-    return null;
-  }
-}
-
-export function loginAdminDemo(email: string, password: string): {
-  ok: boolean;
-  error?: string;
-} {
-  const cleanedEmail = email.trim().toLowerCase();
-  if (
-    cleanedEmail !== DEMO_ADMIN_EMAIL.toLowerCase() ||
-    password !== DEMO_ADMIN_PASSWORD
-  ) {
-    return {
-      ok: false,
-      error: 'Email atau password tidak cocok dengan akun Admin preview.',
-    };
-  }
-
-  const session: AdminAccountSession = {
-    email: cleanedEmail,
-    name: 'Admin / Wasit Utama',
-    role: 'admin',
-    loggedInAt: new Date().toISOString(),
-  };
-  window.localStorage.setItem(ADMIN_AUTH_STORAGE_KEY, JSON.stringify(session));
-  return { ok: true };
-}
-
-export function logoutAdminDemo() {
-  window.localStorage.removeItem(ADMIN_AUTH_STORAGE_KEY);
-}

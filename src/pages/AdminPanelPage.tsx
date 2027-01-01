@@ -16,15 +16,14 @@ import {
 import { ScheduleControlTab } from '../components/admin/ScheduleControlTab';
 import { PaymentsQueueTab } from '../components/admin/PaymentsQueueTab';
 import { SquadBoardTab } from '../components/admin/SquadBoardTab';
+import { signOutAdmin, useAdminAuth } from '../lib/adminAuth';
 import {
   addSimulatedTicket,
   deleteTicket,
   formatRupiah,
   getGameById,
-  loadAdminAuth,
   loadSession,
   loadTickets,
-  logoutAdminDemo,
   saveSession,
   subscribeStore,
   toggleTicketTeam,
@@ -55,7 +54,7 @@ export function AdminPanelPage() {
   const [tickets, setTickets] = useState<ParticipantTicket[]>(() => loadTickets());
   const [toast, setToast] = useState('');
 
-  const auth = loadAdminAuth();
+  const { auth } = useAdminAuth();
 
   useEffect(() => {
     return subscribeStore(() => {
@@ -120,8 +119,9 @@ export function AdminPanelPage() {
   };
 
   const handleLogout = () => {
-    logoutAdminDemo();
-    navigate('/admin/login', { replace: true });
+    void signOutAdmin().finally(() => {
+      navigate('/admin/login', { replace: true });
+    });
   };
 
   return (
@@ -152,7 +152,7 @@ export function AdminPanelPage() {
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
-                {auth?.email ?? 'Admin SaHaBat Mabar'} &bull; Sinkron Lokal Aktif
+                {auth?.email ?? 'Admin SaHaBat Mabar'} &bull; Supabase Auth Aktif (Data Masih Lokal)
               </p>
             </div>
           </div>

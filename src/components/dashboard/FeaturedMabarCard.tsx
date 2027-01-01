@@ -80,11 +80,11 @@ export function FeaturedMabarCard({
               {session.title}
             </h2>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-300">
-              Format <strong className="text-white">24 Slot Maksimal</strong> &mdash;{' '}
-              {session.teamAName} (11 inti + 1 cadangan) vs {session.teamBName}{' '}
-              (11 inti + 1 cadangan). Tepat setelah waktu tunggu login 10 menit
-              habis, pertandingan langsung <em>auto-play</em> dan slot kosong
-              otomatis diisi Bot AI.
+              Format <strong className="text-white">{session.maxSlots} Slot Maksimal (7 vs 7)</strong> &mdash;{' '}
+              {session.teamAName} (7 pemain) vs {session.teamBName}{' '}
+              (7 pemain). Check-In ditutup otomatis pada sisa{' '}
+              <strong className="text-amber-300">04:00</strong>; pemain yang belum
+              Check-In maupun slot kosong otomatis diisi Bot AI saat <em>auto-play</em>.
             </p>
           </div>
 

@@ -81,6 +81,9 @@ export function ScheduleControlTab({
   const [teamAName, setTeamAName] = useState(session.teamAName);
   const [teamBName, setTeamBName] = useState(session.teamBName);
   const [refereeNote, setRefereeNote] = useState(session.refereeNote ?? '');
+  const [adBannerMain, setAdBannerMain] = useState(session.adBannerMain ?? '');
+  const [adBannerSub, setAdBannerSub] = useState(session.adBannerSub ?? '');
+  const [adBannerLogoUrl, setAdBannerLogoUrl] = useState(session.adBannerLogoUrl ?? '');
 
   const { formatted, isExpired } = useCountdown(session.kickoffAt);
 
@@ -94,6 +97,9 @@ export function ScheduleControlTab({
     setTeamAName(session.teamAName);
     setTeamBName(session.teamBName);
     setRefereeNote(session.refereeNote ?? '');
+    setAdBannerMain(session.adBannerMain ?? '');
+    setAdBannerSub(session.adBannerSub ?? '');
+    setAdBannerLogoUrl(session.adBannerLogoUrl ?? '');
   }, [
     session.gameId,
     session.title,
@@ -104,6 +110,9 @@ export function ScheduleControlTab({
     session.teamAName,
     session.teamBName,
     session.refereeNote,
+    session.adBannerMain,
+    session.adBannerSub,
+    session.adBannerLogoUrl,
   ]);
 
   const handleSelectGame = (nextId: GameId) => {
@@ -122,7 +131,7 @@ export function ScheduleControlTab({
     e.preventDefault();
     const cleanedCode = (roomCode.trim() || generateRoomCode(5)).toUpperCase();
     const parsedPrice = Math.max(0, Number(basePrice) || 0);
-    const parsedSlots = Math.min(40, Math.max(2, Number(maxSlots) || 24));
+    const parsedSlots = Math.min(12, Math.max(2, Number(maxSlots) || 12));
     const nextStatus: SessionStatus =
       session.status === 'unscheduled' ? 'open_registration' : session.status;
 
@@ -138,10 +147,40 @@ export function ScheduleControlTab({
         teamAName: teamAName.trim() || 'Tim A',
         teamBName: teamBName.trim() || 'Tim B',
         refereeNote: refereeNote.trim(),
+        adBannerMain: adBannerMain.trim(),
+        adBannerSub: adBannerSub.trim(),
+        adBannerLogoUrl: adBannerLogoUrl.trim(),
         status: nextStatus,
       },
       'Pengaturan jadwal & room berhasil disimpan ke Dashboard.',
     );
+  };
+
+  const handleAdLogoFile = (file: File | null) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const src = typeof reader.result === 'string' ? reader.result : '';
+      if (!src) return;
+      const img = new Image();
+      img.onload = () => {
+        const maxW = 256;
+        const maxH = 128;
+        const ratio = Math.min(1, maxW / img.naturalWidth, maxH / img.naturalHeight);
+        const w = Math.max(1, Math.round(img.naturalWidth * ratio));
+        const h = Math.max(1, Math.round(img.naturalHeight * ratio));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, w, h);
+          setAdBannerLogoUrl(canvas.toDataURL('image/png'));
+        }
+      };
+      img.src = src;
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleQuickStatus = (nextStatus: SessionStatus) => {
@@ -223,7 +262,7 @@ export function ScheduleControlTab({
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <label className="mb-1.5 block text-xs font-semibold text-slate-300">
-                Cabang Mabar Aktif (dari 10 Cabang)
+                Cabang Mabar Aktif (dari 8 Cabang)
               </label>
               <select
                 value={gameId}
@@ -316,7 +355,7 @@ export function ScheduleControlTab({
               <input
                 type="number"
                 min={2}
-                max={40}
+                max={14}
                 value={maxSlots}
                 onChange={(e) => setMaxSlots(e.target.value)}
                 className="w-full rounded-xl border border-slate-700 bg-[#0b0f17] px-3 py-2.5 font-mono text-sm font-bold text-white focus:border-orange-500 focus:outline-none"
@@ -363,8 +402,96 @@ export function ScheduleControlTab({
             />
           </div>
 
-          <button
-            type="submit"
+            <div className="space-y-3 rounded-2xl border border-amber-500/30 bg-[#0b0f17]/70 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-black uppercase tracking-wider text-amber-300">
+                  Papan Space Iklan (Pinggir Lapangan 3D)
+                </p>
+                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+                  Utara, Selatan & Kiri-Kanan Gawang
+                </span>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-300">
+                    Kalimat Utama Papan
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={28}
+                    value={adBannerMain}
+                    onChange={(e) => setAdBannerMain(e.target.value)}
+                    placeholder="SPACE IKLAN"
+                    className="w-full rounded-xl border border-slate-700 bg-[#131a26] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-300">
+                    Subteks / Nomor WA
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={42}
+                    value={adBannerSub}
+                    onChange={(e) => setAdBannerSub(e.target.value)}
+                    placeholder="PASANG IKLAN / LOGO DI ADMIN"
+                    className="w-full rounded-xl border border-slate-700 bg-[#131a26] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <label className="block text-[11px] font-semibold text-slate-300">
+                  Logo Iklan (URL HTTPS atau Upload Gambar)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={adBannerLogoUrl}
+                    onChange={(e) => setAdBannerLogoUrl(e.target.value)}
+                    placeholder="https://... atau upload file di samping"
+                    className="min-w-[180px] flex-1 rounded-xl border border-slate-700 bg-[#131a26] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                  />
+                  <label className="inline-flex cursor-pointer items-center justify-center rounded-xl border border-slate-600 bg-slate-800 px-3 py-2 text-[11px] font-bold text-white hover:bg-slate-700">
+                    Upload Logo
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={(e) => handleAdLogoFile(e.target.files?.[0] ?? null)}
+                    />
+                  </label>
+                  {adBannerLogoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setAdBannerLogoUrl('')}
+                      className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25"
+                    >
+                      Hapus Logo
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-3 overflow-hidden rounded-xl border-l-4 border-r-4 border-orange-500 bg-[#131a26] px-3 py-2.5">
+                {adBannerLogoUrl && (
+                  <img
+                    src={adBannerLogoUrl}
+                    alt="Preview Logo Iklan"
+                    className="h-10 w-14 shrink-0 rounded bg-white object-contain p-1"
+                  />
+                )}
+                <div className="min-w-0 flex-1 text-center">
+                  <p className="truncate text-sm font-black uppercase tracking-wide text-white">
+                    {adBannerMain.trim() || 'SPACE IKLAN'}
+                  </p>
+                  <p className="truncate text-[10px] font-bold text-slate-300">
+                    {adBannerSub.trim() || 'PASANG IKLAN / LOGO DI ADMIN'}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="submit"
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-orange-500 px-4 py-3 text-sm font-black text-white shadow-lg shadow-orange-500/20 transition hover:bg-orange-400"
           >
             <Save className="h-4 w-4" />
@@ -515,12 +642,12 @@ export function ScheduleControlTab({
         </div>
       </div>
 
-      {/* Ringkasan 10 Cabang */}
+      {/* Ringkasan 8 Cabang */}
       <div className="rounded-2xl border border-slate-800 bg-[#131a26] p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-extrabold text-white">
-              Status 10 Cabang SaHaBat Mabar
+              Status 8 Cabang SaHaBat Mabar
             </h3>
             <p className="text-xs text-slate-400">
               Klik salah satu cabang untuk memindahkannya ke formulir jadwal di atas.

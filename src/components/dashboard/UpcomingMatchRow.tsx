@@ -1,7 +1,11 @@
 import { Calendar, Users, Lock, Timer, QrCode, Play, ArrowRight } from 'lucide-react';
 import type { GameItem, MabarSession, ParticipantTicket } from '../../types/mabar';
 import { GameArtwork } from './GameArtwork';
-import { useCountdown } from '../../hooks/useCountdown';
+import {
+  getCheckinPhase,
+  isCheckinClosedPhase,
+  useLobbyCountdown,
+} from '../../hooks/useLobbyCountdown';
 
 interface UpcomingMatchRowProps {
   session: MabarSession;
@@ -20,11 +24,14 @@ export function UpcomingMatchRow({
   onEnterLobby,
   onSelectLocked,
 }: UpcomingMatchRowProps) {
-  const { formatted, isExpired } = useCountdown(session.kickoffAt);
   const isUnscheduled = session.status === 'unscheduled';
+  const countdown = useLobbyCountdown(isUnscheduled ? '' : session.kickoffAt);
+  const checkinPhase = getCheckinPhase(session.status, countdown);
+  const isRegistrationClosed = !isUnscheduled && isCheckinClosedPhase(checkinPhase);
+  const formatted = countdown.formatted;
   const isCheckin = session.status === 'checkin_10m';
-  const isPlaying = session.status === 'playing' || (isCheckin && isExpired);
-  const isFinished = session.status === 'finished';
+  const isPlaying = checkinPhase === 'live';
+  const isFinished = checkinPhase === 'finished';
 
   return (
     <section id="jadwal" className="scroll-mt-24 space-y-4">
@@ -39,10 +46,26 @@ export function UpcomingMatchRow({
               ? onEnterLobby
               : onJoinClick
           }
-          disabled={isUnscheduled}
-          className="inline-flex items-center gap-1 text-xs font-bold text-orange-400 transition hover:text-orange-300 disabled:cursor-not-allowed disabled:opacity-40"
+          disabled={isUnscheduled || (!activeTicket && isRegistrationClosed)}
+          className="inline-flex items-center gap-1 text-xs font-bold text-orange-400 transition hover:text-orange-300 disabled:cursor-not-allowed disabled:text-slate-500"
         >
-          <span>Gabung Sekarang</span>
+          <span>
+            {activeTicket?.status === 'approved' && !isUnscheduled
+              ? isPlaying
+                ? 'Tonton Live'
+                : isFinished
+                  ? 'Lihat Hasil'
+                  : 'Masuk ke Check-In'
+              : activeTicket
+                ? 'Lihat Tiket'
+                : isFinished
+                  ? 'Selesai'
+                  : isPlaying
+                    ? 'Pendaftaran Ditutup (Live)'
+                    : isRegistrationClosed
+                      ? 'Ditutup (04:00)'
+                      : 'Gabung Sekarang'}
+          </span>
           <ArrowRight className="h-3.5 w-3.5" />
         </button>
       </div>
@@ -84,7 +107,9 @@ export function UpcomingMatchRow({
                       ? `LIVE ${session.scoreA ?? 0}-${session.scoreB ?? 0}`
                       : isFinished
                         ? `AKHIR ${session.scoreA ?? 0}-${session.scoreB ?? 0}`
-                        : formatted}
+                        : isRegistrationClosed
+                          ? `${formatted} • TUTUP`
+                          : formatted}
                   </span>
                 </div>
 
@@ -101,29 +126,34 @@ export function UpcomingMatchRow({
                     )}
                   </span>
 
-                  <button
-                    type="button"
-                    onClick={
-                      activeTicket?.status === 'approved' &&
-                      (isCheckin || isPlaying)
-                        ? onEnterLobby
-                        : onJoinClick
-                    }
-                    className="inline-flex items-center gap-1 rounded-lg bg-orange-500 px-2.5 py-1 text-[11px] font-extrabold text-white transition hover:bg-orange-400"
-                  >
-                    {activeTicket?.status === 'approved' &&
-                    (isCheckin || isPlaying) ? (
-                      <>
-                        <Play className="h-3 w-3 fill-current" />
-                        <span>Masuk</span>
-                      </>
-                    ) : (
-                      <>
-                        <QrCode className="h-3 w-3" />
-                        <span>{activeTicket ? 'Tiket' : 'QRIS'}</span>
-                      </>
-                    )}
-                  </button>
+                  {activeTicket?.status === 'approved' && (isCheckin || isPlaying || isFinished) ? (
+                    <button
+                      type="button"
+                      onClick={onEnterLobby}
+                      className="inline-flex items-center gap-1 rounded-lg bg-orange-500 px-2.5 py-1.5 text-[11px] font-extrabold text-white transition hover:bg-orange-400"
+                    >
+                      <Play className="h-3 w-3 fill-current" />
+                      <span>{isPlaying ? 'Tonton' : isFinished ? 'Lihat' : 'Masuk'}</span>
+                    </button>
+                  ) : !activeTicket && isRegistrationClosed ? (
+                    <button
+                      type="button"
+                      disabled
+                      className="inline-flex cursor-not-allowed items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-[11px] font-extrabold text-slate-400"
+                    >
+                      <Lock className="h-3 w-3" />
+                      <span>{isFinished ? 'Selesai' : 'Tutup'}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onJoinClick}
+                      className="inline-flex items-center gap-1 rounded-lg bg-orange-500 px-2.5 py-1.5 text-[11px] font-extrabold text-white transition hover:bg-orange-400"
+                    >
+                      <QrCode className="h-3 w-3" />
+                      <span>{activeTicket ? 'Tiket' : 'QRIS'}</span>
+                    </button>
+                  )}
                 </div>
               </>
             )}

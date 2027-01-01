@@ -20,30 +20,29 @@ import {
   type PlayerAnimActions,
   type PlayerAnimName,
 } from './playerModelLoader';
-import type { ShoutCategory } from './kampungAudio';
-import type {
-  ManualControlInput,
-  ManualHudSnapshot,
-  XpPopupItem,
-} from './VirtualGamepad';
+import type { ManualControlInput } from './VirtualGamepad';
 import type { ParticipantTicket } from '../../types/mabar';
+import {
+  createMatchCore,
+  normalizeAngle,
+  lerpAngle,
+  stepMatchCore,
+  type CoreActiveRestart,
+  type CoreMatchState,
+  type CoreMatchSnapshot,
+  type CorePlayerHudExtra,
+  type CorePlayerState,
+  type CoreShoutRequest,
+  type CoreStepResult,
+  type GoalEvent,
+  type RestartEvent,
+  type ShoutEvent,
+} from '../../shared/matchCore/index.ts';
 
-export interface ShoutEvent {
-  text: string;
-  category: ShoutCategory;
-  team: 'A' | 'B' | 'REF';
-  speakerSeed: number;
-}
+export type { GoalEvent, RestartEvent, ShoutEvent };
+export type SimStepResult = CoreStepResult;
 
-export interface RestartEvent {
-  kind: 'throw-in' | 'corner' | 'goal-kick';
-  team: 'A' | 'B';
-  spotX: number;
-  spotZ: number;
-  isManualTaker: boolean;
-}
-
-export interface SimPlayer {
+export interface SimPlayer extends CorePlayerState {
   group: THREE.Group;
   torso: THREE.Group;
   headGroup: THREE.Group;
@@ -64,57 +63,6 @@ export interface SimPlayer {
   mixer: THREE.AnimationMixer | null;
   glbActions: PlayerAnimActions;
   activeGlbKey?: PlayerAnimName | null;
-  x: number;
-  z: number;
-  vx: number;
-  vz: number;
-  homeX: number;
-  homeZ: number;
-  facing: number;
-  team: 'A' | 'B' | 'REF';
-  role: 'kiper' | 'inti' | 'cadangan' | 'ref';
-  isBot: boolean;
-  isMe: boolean;
-  name: string;
-  jerseyNumber: number;
-  runPhase: number;
-  kickCooldown: number;
-  kickAnimTimer: number;
-  kickPowerFlag: boolean;
-  slideTimer: number;
-  slideDirX: number;
-  slideDirZ: number;
-  feintTimer: number;
-  feintCooldown: number;
-  stamina: number;
-  dustCooldown: number;
-}
-
-export interface GoalEvent {
-  scoringTeam: 'A' | 'B';
-  scorerName: string;
-  scorerJersey: number;
-  isOwnGoal?: boolean;
-}
-
-export interface SimStepResult {
-  kicked: boolean;
-  isPowerShot: boolean;
-  hitPost: boolean;
-  kickX: number;
-  kickY: number;
-  kickZ: number;
-  kickDirX: number;
-  kickDirZ: number;
-  ballSpeed: number;
-  triggerHitStop: number;
-  sprintDust: Array<{ x: number; z: number }>;
-  goal: GoalEvent | null;
-  restartEvent?: RestartEvent | null;
-  whistle: boolean;
-  shout: ShoutEvent | null;
-  hud: ManualHudSnapshot | null;
-  xpPopups: Array<Omit<XpPopupItem, 'id'>>;
 }
 
 interface CachedBubble {
@@ -122,18 +70,12 @@ interface CachedBubble {
   aspect: number;
 }
 
-interface ActiveRestart {
-  kind: 'throw-in' | 'corner' | 'goal-kick';
-  team: 'A' | 'B';
-  spotX: number;
-  spotZ: number;
+interface ActiveRestart extends Omit<CoreActiveRestart, 'taker'> {
   taker: SimPlayer;
-  timer: number;
-  ready: boolean;
-  readyWait: number;
 }
 
 export interface ArenaSimState {
+  core: CoreMatchState;
   group: THREE.Group;
   toonKit: AnimeToonKit;
   players: SimPlayer[];
@@ -169,6 +111,7 @@ export interface ArenaSimState {
   celebrationTeam: 'A' | 'B' | null;
   goalSide: -1 | 0 | 1;
   restart: ActiveRestart | null;
+  foulCooldown: number;
   restartGraceTimer: number;
   warmupTimer: number;
   simScoreA: number;
@@ -185,41 +128,30 @@ export interface ArenaSimState {
 const SKIN_HEX = ['#d69d75', '#ba7f54', '#e3b38d', '#9e6944'];
 const HAIR_COLORS = [0x18141a, 0x7a4720, 0x261d17, 0x1e2840, 0x9b6430];
 const EYE_HEX = ['#2563eb', '#92400e', '#1e293b', '#047857', '#7c2d12'];
-const BOT_NAMES = [
-  'Bayu', 'Asep', 'Dika', 'Gilang', 'Rizky', 'Fajar', 'Bima', 'Bagas', 'Tegar', 'Dimas', 'Ardi',
-  'Rama', 'Hendra', 'Yoga', 'Ilham', 'Agus', 'Joko', 'Andi', 'Doni', 'Wahyu', 'Eko', 'Surya',
-];
 
-const SHOUT_LINES: Record<ShoutCategory, string[]> = {
-  pass: ['Oper sini, kosong!', 'Ayo oper, aku lari nih!', 'Bagi bolanya!', 'Sini, oper!'],
-  warn: ['Awas lawan!', 'Awas belakang!', 'Press! Press!', 'Tutup ruang!', 'Jaga kiri!'],
-  dribble_long: [
-    'Jangan kebanyakan gocek!',
-    'Woy, oper woy!',
-    'Cepet lepas bolanya!',
-    'Jangan egois bro!',
-  ],
-  ouch: ['Aduh!', 'Yah, meleset!', 'Duh, kena tekel!', 'Waduh, kesenggol!', 'Aduh, telat!'],
-  power_shot: ['Tembak langsung!', 'Sikat!', 'Rasakan ini!', 'Tendangan kampung!'],
-  goal: ['Goooool!', 'Masuuuk!', 'Gol cantik!'],
-  post: ['Aduh, kena tiang!', 'Yaah, tipis banget!'],
-};
+function renderPlayerShout(state: ArenaSimState, req: CoreShoutRequest) {
+  const player = state.players[req.playerIndex];
+  if (!player) return;
+  const bubble = getOrCreateShoutBubble(state.shoutBubbleCache, req.text, player.team);
 
-function normalizeAngle(a: number): number {
-  let out = a;
-  while (out > Math.PI) out -= Math.PI * 2;
-  while (out < -Math.PI) out += Math.PI * 2;
-  return out;
-}
+  const mat = player.shoutSprite.material as THREE.SpriteMaterial;
+  mat.map = bubble.tex;
+  mat.opacity = 1;
+  mat.needsUpdate = true;
 
-function lerpAngle(current: number, target: number, t: number): number {
-  const diff = normalizeAngle(target - current);
-  return current + diff * Math.min(1, Math.max(0, t));
+  const h = req.category === 'goal' ? 0.94 : 0.78;
+  player.shoutBaseScaleY = h;
+  player.shoutBaseScaleX = Math.min(4.2, h * bubble.aspect);
+  player.shoutSprite.scale.set(player.shoutBaseScaleX * 0.4, player.shoutBaseScaleY * 0.4, 1);
+  player.shoutSprite.visible = !(state.isFirstPerson && player === state.controlledPlayer);
+  player.shoutMaxDuration = req.category === 'goal' ? 2.6 : 2.1;
+  player.shoutTimer = player.shoutMaxDuration;
 }
 
 export function setFirstPersonVisibility(state: ArenaSimState, enabled: boolean) {
   if (state.isFirstPerson === enabled) return;
   state.isFirstPerson = enabled;
+  state.core.isFirstPerson = enabled;
   const cp = state.controlledPlayer;
   if (!cp) return;
 
@@ -291,11 +223,6 @@ export function updatePovDirection(
   state.povDirX = Math.sin(nextYaw);
   state.povDirZ = Math.cos(nextYaw);
   return { x: state.povDirX, z: state.povDirZ, hasBallClose };
-}
-
-function pickLine(category: ShoutCategory): string {
-  const list = SHOUT_LINES[category];
-  return list[Math.floor(Math.random() * list.length)];
 }
 
 function getOrCreateShoutBubble(
@@ -373,40 +300,6 @@ function getOrCreateShoutBubble(
   const entry = { tex, aspect: W / H };
   cache.set(key, entry);
   return entry;
-}
-
-function triggerPlayerShout(
-  state: ArenaSimState,
-  player: SimPlayer,
-  category: ShoutCategory,
-  customText?: string,
-  force = false,
-): ShoutEvent | null {
-  if (!force && state.lastShoutTimer > 0) return null;
-  const text = customText ?? pickLine(category);
-  const bubble = getOrCreateShoutBubble(state.shoutBubbleCache, text, player.team);
-
-  const mat = player.shoutSprite.material as THREE.SpriteMaterial;
-  mat.map = bubble.tex;
-  mat.opacity = 1;
-  mat.needsUpdate = true;
-
-  const h = category === 'goal' ? 0.94 : 0.78;
-  player.shoutBaseScaleY = h;
-  player.shoutBaseScaleX = Math.min(4.2, h * bubble.aspect);
-  player.shoutSprite.scale.set(player.shoutBaseScaleX * 0.4, player.shoutBaseScaleY * 0.4, 1);
-  player.shoutSprite.visible = !(state.isFirstPerson && player === state.controlledPlayer);
-  player.shoutMaxDuration = category === 'goal' ? 2.6 : 2.1;
-  player.shoutTimer = player.shoutMaxDuration;
-
-  state.lastShoutTimer = category === 'goal' ? 1.8 : 2.2 + Math.random() * 1.1;
-
-  return {
-    text,
-    category,
-    team: player.team,
-    speakerSeed: Math.abs(player.jerseyNumber + (player.team === 'B' ? 3 : 0)),
-  };
 }
 
 function mergeIndexedGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
@@ -738,7 +631,7 @@ function createPlayerRigCache(toonKit: AnimeToonKit, shadowTex: THREE.CanvasText
 
 function buildPlayerRig(params: {
   team: 'A' | 'B' | 'REF';
-  role: 'kiper' | 'inti' | 'cadangan' | 'ref';
+  role: 'kiper' | 'inti' | 'ref';
   label: string;
   jerseyNumber: number;
   isMe: boolean;
@@ -774,7 +667,7 @@ function buildPlayerRig(params: {
 
   if (customTemplate) {
     const jerseyNum = parseInt(jerseyHexStr.slice(1), 16);
-    const shortsHexVal = team === 'REF' ? 0x111827 : team === 'A' ? 0xf8fafc : 0x0f172a;
+    const shortsHexVal = team === 'REF' ? 0x111827 : role === 'kiper' ? (team === 'A' ? 0x0f172a : 0x1e1b4b) : team === 'A' ? 0xf8fafc : 0x0f172a;
     const accentNum = parseInt(accentHexStr.slice(1), 16);
     const skinNum = parseInt(skinStr.slice(1), 16);
     const cleanBackName = label.replace(/#\d+/g, '').trim().split(/\s+/)[0] || '';
@@ -816,7 +709,7 @@ function buildPlayerRig(params: {
 
   const jerseyColorNum = parseInt(jerseyHexStr.slice(1), 16);
   const accentColorNum = parseInt(accentHexStr.slice(1), 16);
-  const shortsHex = team === 'REF' ? 0x111827 : team === 'A' ? 0xf8fafc : 0x0f172a;
+  const shortsHex = team === 'REF' ? 0x111827 : role === 'kiper' ? (team === 'A' ? 0x0f172a : 0x1e1b4b) : team === 'A' ? 0xf8fafc : 0x0f172a;
 
   const skinMat = rigCache.getToonMat(`skin:${skinStr}`, { color: skinStr, rimStrength: 0.55, rimPower: 2.3 });
   const jerseyPlainMat = rigCache.getToonMat(`jersey:${jerseyColorNum}`, { color: jerseyColorNum, rimStrength: 0.62, rimPower: 2.2 });
@@ -1000,59 +893,6 @@ function buildPlayerRig(params: {
   };
 }
 
-function getHomeCoords(
-  team: 'A' | 'B',
-  idx: number,
-  total: number,
-  halfW: number,
-  halfD: number,
-  kind: ArenaSurfaceKind,
-): { x: number; z: number } {
-  const dir = team === 'A' ? -1 : 1;
-
-  if (kind === 'community') {
-    const angle = (idx / Math.max(1, total)) * Math.PI + (team === 'A' ? Math.PI * 0.5 : -Math.PI * 0.5);
-    const rad = Math.min(halfW, halfD) * 0.52;
-    return { x: Math.cos(angle) * rad, z: Math.sin(angle) * rad };
-  }
-  if (kind === 'court') {
-    const xPos = dir * (halfW * (idx < 2 ? 0.36 : 0.68));
-    const spread = total <= 1 ? 0 : (idx % 2 === 0 ? -1 : 1) * halfD * 0.42;
-    return { x: xPos, z: spread };
-  }
-  if (kind === 'football' && total === 7) {
-    const slots: Array<[number, number]> = [
-      [halfW - 1.55, 0],
-      [halfW * 0.62, -halfD * 0.36],
-      [halfW * 0.62, halfD * 0.36],
-      [halfW * 0.34, -halfD * 0.56],
-      [halfW * 0.32, 0],
-      [halfW * 0.34, halfD * 0.56],
-      [halfW * 0.12, 0],
-    ];
-    const [sx, sz] = slots[Math.min(idx, slots.length - 1)];
-    return { x: dir * sx, z: sz };
-  }
-
-  if (idx === 0) return { x: dir * (halfW - 1.55), z: 0 };
-
-  const outfieldIdx = idx - 1;
-  const outfieldTotal = Math.max(1, total - 1);
-  const cols = outfieldTotal <= 3 ? 1 : outfieldTotal <= 7 ? 2 : 3;
-  const col = outfieldIdx % cols;
-  const idxInCol = Math.floor(outfieldIdx / cols);
-  const countInCol = Math.floor((outfieldTotal - 1 - col) / cols) + 1;
-
-  const depthFracs =
-    cols === 1 ? [0.34] : cols === 2 ? [0.56, 0.2] : [0.68, 0.4, 0.14];
-  const xDist = halfW * depthFracs[Math.min(col, depthFracs.length - 1)];
-  const zMaxFrac = Math.min(0.72, 0.34 + outfieldTotal * 0.048);
-  const zSpread =
-    countInCol <= 1
-      ? 0
-      : -halfD * zMaxFrac + (idxInCol / (countInCol - 1)) * (halfD * zMaxFrac * 2);
-  return { x: dir * xDist, z: zSpread };
-}
 
 export function createArenaSimulation(params: {
   maxSlots: number;
@@ -1066,108 +906,114 @@ export function createArenaSimulation(params: {
   surfaceTheme?: SurfaceTheme;
   castShadows: boolean;
   customTemplate?: LoadedPlayerTemplate | null;
+  seed?: number;
 }): ArenaSimState {
   const {
-    maxSlots, approvedTickets, myTicketCode, halfW, halfD,
-    goalHalfW, goalHeight, kind, surfaceTheme = 'tanah-merah',
-    castShadows, customTemplate = null,
+    maxSlots,
+    approvedTickets,
+    myTicketCode,
+    halfW,
+    halfD,
+    goalHalfW,
+    goalHeight,
+    kind,
+    surfaceTheme = 'tanah-merah',
+    castShadows,
+    customTemplate = null,
+    seed,
   } = params;
+
+  const core = createMatchCore({
+    maxSlots,
+    approvedTickets,
+    myTicketCode,
+    halfW,
+    halfD,
+    goalHalfW,
+    goalHeight,
+    kind,
+    surfaceTheme,
+    seed,
+  });
 
   const group = new THREE.Group();
   const shadowTex = createContactShadowTexture();
   const toonKit = createAnimeToonKit({
     enableOutline: castShadows,
-    sunPosition: new THREE.Vector3(-Math.max(48, halfW * 1.15), Math.max(24, halfW * 0.55), Math.max(18, halfD * 0.9)),
+    sunPosition: new THREE.Vector3(
+      -Math.max(48, halfW * 1.15),
+      Math.max(24, halfW * 0.55),
+      -Math.max(40, halfD * 1.4),
+    ),
     rimHex: surfaceTheme === 'tanah-merah' ? 0xffd07a : 0xffdf9e,
   });
 
+  const rigCache = createPlayerRigCache(toonKit, shadowTex);
   const shoutBubbleCache = new Map<string, CachedBubble>();
   const players: SimPlayer[] = [];
-  const cappedTotal = kind === 'football' ? 14 : Math.max(2, Math.min(14, maxSlots));
-  const capA = Math.ceil(cappedTotal / 2);
-  const capB = Math.max(1, cappedTotal - capA);
 
-  const teamAPlayers = approvedTickets.filter((t) => t.preferredTeam === 'A').slice(0, capA);
-  const teamBPlayers = approvedTickets.filter((t) => t.preferredTeam === 'B').slice(0, capB);
-
-  const isBarefoot = kind === 'football' && surfaceTheme === 'tanah-merah';
   const teamAHex = surfaceTheme === 'tanah-merah' ? '#dc2626' : '#f97316';
   const teamBHex = surfaceTheme === 'tanah-merah' ? '#1d4ed8' : '#0ea5e9';
+  const isBarefoot = kind === 'football' && surfaceTheme === 'tanah-merah';
 
-  const rigCache = createPlayerRigCache(toonKit, shadowTex);
+  for (const cp of core.players) {
+    const team: 'A' | 'B' = cp.team === 'B' ? 'B' : 'A';
+    const role: 'kiper' | 'inti' = cp.role === 'kiper' ? 'kiper' : 'inti';
+    const isAutoGK = role === 'kiper';
+    const i = cp.slotIndex;
+    const botOffset = cp.botOffset;
+    const firstName = cp.name.split(' ')[0] || cp.name;
+    const label = isAutoGK
+      ? 'GK'
+      : cp.isMe
+        ? `ANDA #${cp.jerseyNumber}`
+        : !cp.isBot
+          ? `#${cp.jerseyNumber} ${firstName}`
+          : `#${cp.jerseyNumber} ${cp.name}`;
+    const jerseyHexStr = isAutoGK
+      ? team === 'A'
+        ? '#4ade80'
+        : '#a855f7'
+      : team === 'A'
+        ? teamAHex
+        : teamBHex;
+    const accentHexStr = isAutoGK ? '#facc15' : team === 'A' ? '#facc15' : '#38bdf8';
 
-  const spawnTeam = (team: 'A' | 'B', cap: number, humanList: ParticipantTicket[], botOffset: number) => {
-    const slotHumans: Array<ParticipantTicket | null> = new Array(cap).fill(null);
-    const hasKeeperSlot = (kind === 'football' || kind === 'futsal') && cap > 1;
-    if (hasKeeperSlot) {
-      const keeperHuman = humanList.find((h) => h.preferredRole === 'kiper') ?? null;
-      if (keeperHuman) slotHumans[0] = keeperHuman;
-      const outfieldHumans = humanList.filter((h) => h !== keeperHuman);
-      let nextIdx = 1;
-      for (const h of outfieldHumans) {
-        if (nextIdx < cap) {
-          slotHumans[nextIdx] = h;
-          nextIdx += 1;
-        } else if (!slotHumans[0]) {
-          slotHumans[0] = h;
-        }
-      }
-    } else {
-      for (let i = 0; i < Math.min(cap, humanList.length); i += 1) {
-        slotHumans[i] = humanList[i];
-      }
-    }
+    const rig = buildPlayerRig({
+      team,
+      role,
+      label,
+      jerseyNumber: cp.jerseyNumber,
+      isMe: cp.isMe,
+      isBot: cp.isBot,
+      barefoot: isBarefoot,
+      skinStr: SKIN_HEX[(i + (team === 'B' ? 2 : 0)) % SKIN_HEX.length],
+      hairHex: HAIR_COLORS[(i + botOffset) % HAIR_COLORS.length],
+      eyeStr: EYE_HEX[(i + (team === 'A' ? 0 : 2)) % EYE_HEX.length],
+      styleVariant: i + (team === 'B' ? 2 : 0),
+      jerseyHexStr,
+      trimHexStr: isAutoGK && team === 'A' ? '#0f172a' : '#ffffff',
+      accentHexStr,
+      toonKit,
+      shadowTex,
+      castShadows,
+      customTemplate,
+      rigCache,
+    });
 
-    for (let i = 0; i < cap; i += 1) {
-      const human = slotHumans[i];
-      const role: 'kiper' | 'inti' | 'cadangan' =
-        kind === 'football' || kind === 'futsal'
-          ? i === 0 ? 'kiper' : human?.preferredRole ?? 'inti'
-          : 'inti';
-      const isMe = Boolean(human && myTicketCode && human.ticketCode === myTicketCode);
-      const isBot = !human;
-      const displayName = human ? human.playerName : BOT_NAMES[(i + botOffset) % BOT_NAMES.length];
-      const num = human ? human.jerseyNumber : i + 1;
-      const label = isMe ? `ANDA #${num}` : human ? `#${num} ${human.playerName.split(' ')[0]}` : `${displayName} #${num}`;
-      const jerseyHexStr = team === 'A' ? teamAHex : teamBHex;
-      const accentHexStr = team === 'A' ? '#facc15' : '#38bdf8';
+    rig.group.position.set(cp.x, 0, cp.z);
+    rig.group.rotation.y = cp.facing;
+    group.add(rig.group);
 
-      const rig = buildPlayerRig({
-        team, role, label, jerseyNumber: num, isMe, isBot, barefoot: isBarefoot,
-        skinStr: SKIN_HEX[(i + (team === 'B' ? 2 : 0)) % SKIN_HEX.length],
-        hairHex: HAIR_COLORS[(i + botOffset) % HAIR_COLORS.length],
-        eyeStr: EYE_HEX[(i + (team === 'A' ? 0 : 2)) % EYE_HEX.length],
-        styleVariant: i + (team === 'B' ? 2 : 0),
-        jerseyHexStr, trimHexStr: '#ffffff', accentHexStr,
-        toonKit, shadowTex, castShadows, customTemplate, rigCache,
-      });
+    players.push({
+      ...cp,
+      ...rig,
+    });
+  }
 
-      const home = getHomeCoords(team, i, cap, halfW, halfD, kind);
-      rig.group.position.set(home.x, 0, home.z);
-      const facing = team === 'A' ? Math.PI / 2 : -Math.PI / 2;
-      rig.group.rotation.y = facing;
-      group.add(rig.group);
-
-      players.push({
-        ...rig,
-        x: home.x, z: home.z, vx: 0, vz: 0, homeX: home.x, homeZ: home.z, facing,
-        team, role, isBot, isMe, name: displayName, jerseyNumber: num,
-        runPhase: Math.random() * Math.PI * 2,
-        kickCooldown: 0, kickAnimTimer: 0, kickPowerFlag: false,
-        slideTimer: 0, slideDirX: 1, slideDirZ: 0,
-        feintTimer: 0, feintCooldown: 0, stamina: 100, dustCooldown: Math.random() * 0.2,
-      });
-    }
-  };
-
-  spawnTeam('A', capA, teamAPlayers, 0);
-  spawnTeam('B', capB, teamBPlayers, capA);
-
-  const controlledPlayer =
-    players.find((p) => p.isMe) ??
-    players.find((p) => p.team === 'A' && p.role !== 'kiper') ??
-    players.find((p) => p.team === 'A') ??
-    null;
+  const controlledPlayer = core.controlledPlayer
+    ? (players[core.controlledPlayer.index] ?? null)
+    : null;
 
   const activeRingMesh = new THREE.Mesh(
     new THREE.RingGeometry(0.68, 0.88, 28),
@@ -1205,7 +1051,7 @@ export function createArenaSimulation(params: {
   restartRingMesh.visible = false;
   group.add(restartRingMesh);
 
-  const ballRadius = kind === 'court' ? 0.2 : 0.28;
+  const ballRadius = kind === 'court' ? 0.2 : 0.21;
   const ballMesh = new THREE.Mesh(
     new THREE.SphereGeometry(ballRadius, 20, 16),
     toonKit.createMaterial({
@@ -1228,23 +1074,55 @@ export function createArenaSimulation(params: {
   ballShadow.position.y = 0.03;
   group.add(ballShadow);
 
+
   return {
-    group, toonKit, players, controlledPlayer,
-    activeRingMesh, activeArrowMesh, ballPointerMesh, restartRingMesh,
+    core,
+    group,
+    toonKit,
+    players,
+    controlledPlayer,
+    activeRingMesh,
+    activeArrowMesh,
+    ballPointerMesh,
+    restartRingMesh,
     povDirX: controlledPlayer?.team === 'B' ? -1 : 1,
     povDirZ: 0,
     povLastMs: 0,
     isFirstPerson: false,
-    jurusMeter: 25, manualGocekCount: 0, requestPassTimer: 0,
-    ballMesh, ballShadow, ballX: 0, ballY: ballRadius, ballZ: 0,
-    ballVx: 0, ballVy: 0, ballVz: 0, ballSpinCurve: 0,
-    lastTouchTeam: 'A', lastTouchPlayer: null,
-    consecutiveTouchPlayer: null, consecutiveTouchCount: 0,
-    dribbleHoldTime: 0, lastShoutTimer: 0.6, shoutBubbleCache,
-    celebrationTimer: 0, celebrationTeam: null, goalSide: 0,
-    restart: null, restartGraceTimer: 0, warmupTimer: 0,
-    simScoreA: 0, simScoreB: 0, halfW, halfD, goalHalfW, goalHeight,
-    kind, surfaceTheme,
+    jurusMeter: core.jurusMeter,
+    manualGocekCount: core.manualGocekCount,
+    requestPassTimer: core.requestPassTimer,
+    ballMesh,
+    ballShadow,
+    ballX: core.ballX,
+    ballY: core.ballY,
+    ballZ: core.ballZ,
+    ballVx: core.ballVx,
+    ballVy: core.ballVy,
+    ballVz: core.ballVz,
+    ballSpinCurve: core.ballSpinCurve,
+    lastTouchTeam: core.lastTouchTeam,
+    lastTouchPlayer: null,
+    consecutiveTouchPlayer: null,
+    consecutiveTouchCount: 0,
+    dribbleHoldTime: 0,
+    lastShoutTimer: core.lastShoutTimer,
+    shoutBubbleCache,
+    celebrationTimer: 0,
+    celebrationTeam: null,
+    goalSide: 0,
+    restart: null,
+    foulCooldown: core.foulCooldown,
+    restartGraceTimer: 0,
+    warmupTimer: 0,
+    simScoreA: 0,
+    simScoreB: 0,
+    halfW,
+    halfD,
+    goalHalfW,
+    goalHeight,
+    kind,
+    surfaceTheme,
     dispose: () => {
       toonKit.dispose();
       shoutBubbleCache.forEach((entry) => entry.tex.dispose());
@@ -1387,9 +1265,8 @@ function animateLimbs(p: SimPlayer, speed: number, dt: number, celebrating: bool
   }
 
   if (p.kickAnimTimer > 0) {
-    p.kickAnimTimer = Math.max(0, p.kickAnimTimer - dt);
     const dur = p.kickPowerFlag ? 0.42 : 0.28;
-    const kProg = 1 - p.kickAnimTimer / dur;
+    const kProg = Math.max(0, Math.min(1, 1 - p.kickAnimTimer / dur));
     const powerMul = p.kickPowerFlag ? 1.28 : 1.0;
     const swing = kProg < 0.28
       ? Math.sin((kProg / 0.28) * Math.PI * 0.5) * 0.88 * powerMul
@@ -1449,1046 +1326,122 @@ function animateLimbs(p: SimPlayer, speed: number, dt: number, celebrating: bool
   }
 }
 
-function findBestPassTarget(
-  state: ArenaSimState,
-  passer: SimPlayer,
-  aimX: number,
-  aimZ: number,
-  preferForward: boolean,
-  bigRatio: number,
-  maxRange?: number,
-): SimPlayer | null {
-  const hasAim = Math.hypot(aimX, aimZ) > 0.2;
-  const normAimX = hasAim ? aimX / Math.hypot(aimX, aimZ) : passer.team === 'A' ? 1 : -1;
-  const normAimZ = hasAim ? aimZ / Math.hypot(aimX, aimZ) : 0;
 
-  let best: SimPlayer | null = null;
-  let bestScore = -Infinity;
-  const distPenalty = 0.042 - bigRatio * 0.024;
+function syncVisualsFromCore(state: ArenaSimState, frameDt: number) {
+  const { core } = state;
+  const clampedFrameDt = Math.min(0.05, Math.max(0.001, frameDt));
 
-  for (const cand of state.players) {
-    if (cand === passer || cand.team !== passer.team || cand.role === 'kiper') continue;
-    const dx = cand.x - passer.x;
-    const dz = cand.z - passer.z;
-    const dist = Math.hypot(dx, dz);
-    if (dist < 1.2) continue;
-    if (maxRange && dist > maxRange) continue;
-    const dot = (dx / dist) * normAimX + (dz / dist) * normAimZ;
-    const forwardBonus = preferForward ? (passer.team === 'A' ? dx : -dx) * 0.07 : 0;
-    const score = dot * 3.1 + forwardBonus - dist * distPenalty;
-    if (score > bestScore) { bestScore = score; best = cand; }
-  }
-  return best;
-}
+  // Sinkronkan kinematika pemain & animasi visual
+  for (let i = 0; i < core.players.length; i += 1) {
+    const cp = core.players[i];
+    const vp = state.players[i];
+    if (!vp) continue;
+    vp.x = cp.x;
+    vp.z = cp.z;
+    vp.vx = cp.vx;
+    vp.vz = cp.vz;
+    vp.facing = cp.facing;
+    vp.stamina = cp.stamina;
+    vp.kickCooldown = cp.kickCooldown;
+    vp.kickAnimTimer = cp.kickAnimTimer;
+    vp.kickPowerFlag = cp.kickPowerFlag;
+    vp.slideTimer = cp.slideTimer;
+    vp.slideDirX = cp.slideDirX;
+    vp.slideDirZ = cp.slideDirZ;
+    vp.feintTimer = cp.feintTimer;
+    vp.feintCooldown = cp.feintCooldown;
+    vp.dustCooldown = cp.dustCooldown;
+    vp.animSpeed = cp.animSpeed;
+    const isCelebrating = core.celebrationTimer > 0 && cp.animCelebrating;
+    const isThrowIn = Boolean(core.restart) && cp.animThrowIn;
+    vp.animCelebrating = isCelebrating;
+    vp.animThrowIn = isThrowIn;
 
-function buildHudSnapshot(
-  state: ArenaSimState,
-  manualInput: ManualControlInput | undefined,
-  ctrlHasBall: boolean,
-  teamHasBall: boolean,
-): ManualHudSnapshot | null {
-  const cp = state.controlledPlayer;
-  if (!cp) return null;
-  const rawFx = manualInput?.camFwdX ?? 0;
-  const rawFz = manualInput?.camFwdZ ?? -1;
-  const fLen = Math.hypot(rawFx, rawFz);
-  const fx = fLen > 0.01 ? rawFx / fLen : 0;
-  const fz = fLen > 0.01 ? rawFz / fLen : -1;
-  const bdx = state.ballX - cp.x;
-  const bdz = state.ballZ - cp.z;
-  const bDist = Math.hypot(bdx, bdz);
-  const dotFwd = bDist > 0.01 ? (bdx * fx + bdz * fz) / bDist : 1;
-  const dotRight = bDist > 0.01 ? (bdx * -fz + bdz * fx) / bDist : 0;
-
-  return {
-    playerName: cp.name,
-    jerseyNumber: cp.jerseyNumber,
-    stamina: cp.stamina,
-    jurus: state.jurusMeter,
-    hasBall: ctrlHasBall,
-    teamHasBall,
-    shootCharge: manualInput?.shootCharging ? manualInput.shootChargePower : 0,
-    isSliding: cp.slideTimer > 0,
-    isHolding: Boolean(manualInput?.hold),
-    requestPassActive: state.requestPassTimer > 0,
-    ballRelAngleDeg: (Math.atan2(dotRight, dotFwd) * 180) / Math.PI,
-    ballDistM: bDist,
-    isFirstPerson: state.isFirstPerson,
-  };
-}
-
-function triggerOutRestart(
-  state: ArenaSimState,
-  kind: 'throw-in' | 'corner' | 'goal-kick',
-  team: 'A' | 'B',
-  spotX: number,
-  spotZ: number,
-  result: SimStepResult,
-) {
-  let taker: SimPlayer | null = null;
-  if (kind === 'goal-kick') {
-    taker = state.players.find((p) => p.team === team && p.role === 'kiper') ?? null;
-  }
-  if (!taker) {
-    let bestD = Infinity;
-    for (const p of state.players) {
-      if (p.team !== team || p.role === 'kiper') continue;
-      const d = Math.hypot(p.x - spotX, p.z - spotZ);
-      if (d < bestD) { bestD = d; taker = p; }
-    }
-  }
-  if (!taker) taker = state.players.find((p) => p.team === team) ?? state.players[0];
-
-  state.ballX = spotX;
-  state.ballZ = spotZ;
-  state.ballY = state.kind === 'court' ? 0.2 : 0.28;
-  state.ballVx = 0;
-  state.ballVy = 0;
-  state.ballVz = 0;
-  state.ballSpinCurve = 0;
-  state.consecutiveTouchCount = 0;
-  state.dribbleHoldTime = 0;
-  state.requestPassTimer = 0;
-
-  const isManualTaker = Boolean(state.controlledPlayer && taker === state.controlledPlayer);
-  state.restart = {
-    kind,
-    team,
-    spotX,
-    spotZ,
-    taker,
-    timer: isManualTaker ? 2.6 : 1.75,
-    ready: false,
-    readyWait: 0,
-  };
-
-  const ringMat = state.restartRingMesh.material as THREE.MeshBasicMaterial;
-  ringMat.color.setHex(
-    kind === 'throw-in' ? 0x38bdf8 : kind === 'corner' ? 0xfacc15 : 0x34d399,
-  );
-  state.restartRingMesh.position.set(spotX, 0.06, spotZ);
-  state.restartRingMesh.visible = true;
-
-  result.whistle = true;
-  result.restartEvent = { kind, team, spotX, spotZ, isManualTaker };
-
-  const shoutText =
-    kind === 'throw-in'
-      ? isManualTaker ? 'OUT! Lempar sini!' : 'OUT! Lemparan dalam!'
-      : kind === 'corner'
-        ? 'Tendangan sudut!'
-        : 'Tendangan gawang!';
-  result.shout = triggerPlayerShout(state, taker, 'warn', shoutText, true);
-
-  if (kind === 'corner' && team === 'A') {
-    result.xpPopups.push({ text: 'Tendangan Sudut!', accent: 'amber' });
-  } else if (kind === 'throw-in' && team === 'A') {
-    result.xpPopups.push({ text: 'Lemparan ke Dalam', accent: 'sky' });
-  }
-}
-
-function resetPlayersForKickoff(state: ArenaSimState) {
-  for (const p of state.players) {
-    p.x = p.homeX;
-    p.z = p.homeZ;
-    p.vx = 0;
-    p.vz = 0;
-    p.slideTimer = 0;
-    p.feintTimer = 0;
-    p.kickAnimTimer = 0;
-    p.kickCooldown = 0.35;
-    p.facing = p.team === 'A' ? Math.PI / 2 : -Math.PI / 2;
-    p.group.position.set(p.x, 0, p.z);
-    p.group.rotation.y = p.facing;
-  }
-}
-
-export function stepArenaSimulation(
-  state: ArenaSimState,
-  dt: number,
-  isLive: boolean,
-  manualInput?: ManualControlInput,
-): SimStepResult {
-  const result: SimStepResult = {
-    kicked: false, isPowerShot: false, hitPost: false,
-    kickX: 0, kickY: 0, kickZ: 0, kickDirX: 1, kickDirZ: 0,
-    ballSpeed: Math.hypot(state.ballVx, state.ballVy, state.ballVz),
-    triggerHitStop: 0, sprintDust: [], goal: null, restartEvent: null, whistle: false,
-    shout: null, hud: null, xpPopups: [],
-  };
-
-  const bigRatio = Math.max(0, Math.min(1, (state.halfW - 22) / 30.5));
-  const ballRadius = state.kind === 'court' ? 0.2 : 0.28;
-  const clampedDt = Math.min(0.05, Math.max(0.001, dt));
-  const emitDust = state.surfaceTheme === 'tanah-merah';
-  const useManual = Boolean(
-    manualInput?.enabled && isLive &&
-    (state.kind === 'football' || state.kind === 'futsal') &&
-    state.controlledPlayer,
-  );
-
-  const jogSpeed = 6.6 + bigRatio * 0.9;
-  const sprintSpeed = 9.0 + bigRatio * 1.8;
-  const pressSprintSpeed = 8.6 + bigRatio * 1.3;
-  const holdSpeed = 5.0 + bigRatio * 0.4;
-  const feintBurstSpeed = 11.4 + bigRatio * 2.0;
-  const slideSpeed = 11.6 + bigRatio * 1.6;
-  const staminaDrain = 20 - bigRatio * 7;
-  const staminaRegenMove = 12 + bigRatio * 3;
-  const staminaRegenIdle = 20 + bigRatio * 4;
-  const gravity = 17.5 - bigRatio * 3.5;
-  const airKeep = 0.84 + bigRatio * 0.04;
-  const groundKeep =
-    state.surfaceTheme === 'tanah-merah'
-      ? 0.34 + bigRatio * 0.16
-      : 0.34 + bigRatio * 0.24;
-  const shotBase = 17.0 + bigRatio * 5.5;
-  const shotBonus = 11.5 + bigRatio * 3.5;
-  const jurusSpeed = 31.0 + bigRatio * 11.0;
-  const passBase = 8.4 + bigRatio * 0.4;
-  const passPerM = 0.56 + bigRatio * 0.02;
-  const passMin = 10.5 + bigRatio * 1.0;
-  const passMax = 18.5 + bigRatio * 10.5;
-  const lobBaseVy = 6.2 + bigRatio * 0.4;
-  const lobPerM = 0.05 + bigRatio * 0.09;
-  const lobMaxVy = 7.8 + bigRatio * 4.2;
-  const shootRange = Math.min(27, Math.max(10.5, state.halfW * 0.52));
-  const netDepth = state.kind === 'football' ? 1.55 : 1.05;
-
-  const actions = {
-    pass: Boolean(manualInput?.passTriggered),
-    passIsLob: Boolean(manualInput?.passIsLob),
-    through: Boolean(manualInput?.throughTriggered),
-    shoot: Boolean(manualInput?.shootTriggered),
-    shootPower: manualInput?.shootPowerSnapshot ?? 0.5,
-    tackle: Boolean(manualInput?.tackleTriggered),
-    requestPass: Boolean(manualInput?.requestPassTriggered),
-    feint: Boolean(manualInput?.feintTriggered),
-  };
-  if (manualInput) {
-    manualInput.passTriggered = false;
-    manualInput.passIsLob = false;
-    manualInput.throughTriggered = false;
-    manualInput.shootTriggered = false;
-    manualInput.tackleTriggered = false;
-    manualInput.requestPassTriggered = false;
-    manualInput.feintTriggered = false;
+    vp.group.position.set(cp.x, 0, cp.z);
+    vp.group.rotation.y = cp.facing;
+    animateLimbs(vp, cp.animSpeed, clampedFrameDt, isCelebrating, isThrowIn);
   }
 
-  if (state.lastShoutTimer > 0) state.lastShoutTimer = Math.max(0, state.lastShoutTimer - clampedDt);
-  if (state.requestPassTimer > 0) state.requestPassTimer = Math.max(0, state.requestPassTimer - clampedDt);
-  if (state.restartGraceTimer > 0) state.restartGraceTimer = Math.max(0, state.restartGraceTimer - clampedDt);
-  updateShoutBubbles(state.players, clampedDt);
-
-  if (!isLive) {
-    state.restart = null;
-    state.goalSide = 0;
-    state.activeRingMesh.visible = false;
-    state.activeArrowMesh.visible = false;
-    state.ballPointerMesh.visible = false;
-    state.restartRingMesh.visible = false;
-    state.warmupTimer += clampedDt;
-    const t = state.warmupTimer;
-
-    state.ballX = state.kind === 'community' ? Math.cos(t * 0.9) * 3.2 : Math.sin(t * 0.65) * (state.halfW * 0.34);
-    state.ballZ = state.kind === 'community' ? Math.sin(t * 0.9) * 3.2 : Math.cos(t * 0.85) * (state.halfD * 0.32);
-    state.ballY = ballRadius + Math.abs(Math.sin(t * 3.6)) * 0.42;
-
-    for (const p of state.players) {
-      const targetX = p.homeX + Math.sin(t * 0.9 + p.runPhase) * 1.45;
-      const targetZ = p.homeZ + Math.cos(t * 0.75 + p.runPhase) * 1.3;
-      p.vx = (targetX - p.x) * 1.4;
-      p.vz = (targetZ - p.z) * 1.4;
-      p.x += p.vx * clampedDt;
-      p.z += p.vz * clampedDt;
-      p.group.position.set(p.x, 0, p.z);
-      p.group.rotation.y = Math.atan2(state.ballX - p.x, state.ballZ - p.z);
-      animateLimbs(p, Math.hypot(p.vx, p.vz), clampedDt, false);
-    }
-
-    state.ballMesh.position.set(state.ballX, state.ballY, state.ballZ);
-    state.ballMesh.rotation.z -= clampedDt * 1.5;
-    state.ballShadow.position.set(state.ballX, 0.03, state.ballZ);
-    result.ballSpeed = 0;
-    return result;
-  }
-
-  if (state.kind === 'court' || state.kind === 'community') {
-    state.activeRingMesh.visible = false;
-    state.activeArrowMesh.visible = false;
-    state.ballPointerMesh.visible = false;
-    state.restartRingMesh.visible = false;
-    state.warmupTimer += clampedDt;
-    const rallyT = state.warmupTimer * (state.kind === 'court' ? 1.55 : 0.9);
-    state.ballX = Math.sin(rallyT) * (state.halfW * 0.72);
-    state.ballZ = Math.cos(rallyT * 0.65) * (state.halfD * 0.48);
-    state.ballY = state.kind === 'court' ? 0.55 + Math.abs(Math.cos(rallyT)) * 3.1 : ballRadius + Math.abs(Math.sin(rallyT * 2)) * 0.35;
-
-    for (const p of state.players) {
-      const tx = p.homeX + (Math.sign(state.ballX) === Math.sign(p.homeX) ? (state.ballX - p.homeX) * 0.55 : 0);
-      const tz = p.homeZ + (state.ballZ - p.homeZ) * 0.5;
-      p.vx = (tx - p.x) * 3.5;
-      p.vz = (tz - p.z) * 3.5;
-      p.x += p.vx * clampedDt;
-      p.z += p.vz * clampedDt;
-      p.group.position.set(p.x, 0, p.z);
-      p.group.rotation.y = Math.atan2(state.ballX - p.x, state.ballZ - p.z);
-      animateLimbs(p, Math.hypot(p.vx, p.vz), clampedDt, false);
-    }
-
-    state.ballMesh.position.set(state.ballX, state.ballY, state.ballZ);
-    state.ballShadow.position.set(state.ballX, 0.03, state.ballZ);
-    result.ballSpeed = state.kind === 'court' ? 12 : 4;
-    return result;
-  }
-
-  // ===== FASE SELEBRASI GOL (Bola diam/memantul di dalam jaring lalu reset kick-off!) =====
-  if (state.celebrationTimer > 0) {
-    state.restartRingMesh.visible = false;
-    state.celebrationTimer = Math.max(0, state.celebrationTimer - clampedDt);
-
-    state.ballVy -= gravity * clampedDt;
-    state.ballX += state.ballVx * clampedDt;
-    state.ballY += state.ballVy * clampedDt;
-    state.ballZ += state.ballVz * clampedDt;
-
-    // Kurung bola dengan lembut di dalam jaring gawang
-    if (state.goalSide !== 0) {
-      const s = state.goalSide;
-      const minX = s === 1 ? state.halfW + ballRadius * 0.4 : -(state.halfW + netDepth);
-      const maxX = s === 1 ? state.halfW + netDepth : -(state.halfW + ballRadius * 0.4);
-      if (state.ballX > maxX) { state.ballX = maxX; state.ballVx *= -0.22; state.ballVz *= 0.6; }
-      if (state.ballX < minX) { state.ballX = minX; state.ballVx *= -0.22; state.ballVz *= 0.6; }
-      if (Math.abs(state.ballZ) > state.goalHalfW - ballRadius * 0.5) {
-        state.ballZ = Math.sign(state.ballZ) * (state.goalHalfW - ballRadius * 0.5);
-        state.ballVz *= -0.35;
+  // Sinkronkan properti ringkas agar Arena3DKampung tetap kompatibel 100%
+  state.controlledPlayer = core.controlledPlayer
+    ? (state.players[core.controlledPlayer.index] ?? null)
+    : null;
+  state.jurusMeter = core.jurusMeter;
+  state.manualGocekCount = core.manualGocekCount;
+  state.requestPassTimer = core.requestPassTimer;
+  state.ballX = core.ballX;
+  state.ballY = core.ballY;
+  state.ballZ = core.ballZ;
+  state.ballVx = core.ballVx;
+  state.ballVy = core.ballVy;
+  state.ballVz = core.ballVz;
+  state.ballSpinCurve = core.ballSpinCurve;
+  state.lastTouchTeam = core.lastTouchTeam;
+  state.lastTouchPlayer = core.lastTouchPlayer
+    ? (state.players[core.lastTouchPlayer.index] ?? null)
+    : null;
+  state.consecutiveTouchPlayer = core.consecutiveTouchPlayer
+    ? (state.players[core.consecutiveTouchPlayer.index] ?? null)
+    : null;
+  state.consecutiveTouchCount = core.consecutiveTouchCount;
+  state.dribbleHoldTime = core.dribbleHoldTime;
+  state.lastShoutTimer = core.lastShoutTimer;
+  state.celebrationTimer = core.celebrationTimer;
+  state.celebrationTeam = core.celebrationTeam;
+  state.goalSide = core.goalSide;
+  state.foulCooldown = core.foulCooldown;
+  state.restartGraceTimer = core.restartGraceTimer;
+  state.warmupTimer = core.warmupTimer;
+  state.simScoreA = core.simScoreA;
+  state.simScoreB = core.simScoreB;
+  state.restart = core.restart
+    ? {
+        ...core.restart,
+        taker: state.players[core.restart.taker.index] ?? state.players[0],
       }
-      if (state.ballY > state.goalHeight - ballRadius * 0.5) {
-        state.ballY = state.goalHeight - ballRadius * 0.5;
-        state.ballVy *= -0.3;
-      }
-    }
-    if (state.ballY <= ballRadius) {
-      state.ballY = ballRadius;
-      state.ballVy = Math.abs(state.ballVy) > 0.8 ? -state.ballVy * 0.35 : 0;
-      state.ballVx *= Math.pow(0.28, clampedDt);
-      state.ballVz *= Math.pow(0.28, clampedDt);
-    }
+    : null;
 
-    state.ballMesh.position.set(state.ballX, state.ballY, state.ballZ);
-    state.ballShadow.position.set(state.ballX, 0.03, state.ballZ);
-    const hScale = Math.max(0.45, 1 - state.ballY * 0.08);
-    state.ballShadow.scale.set(hScale, hScale, 1);
+  // Sinkronkan bola & bayangan
+  state.ballMesh.position.set(core.ballX, core.ballY, core.ballZ);
+  state.ballMesh.rotation.x = core.ballRotX;
+  state.ballMesh.rotation.z = core.ballRotZ;
+  state.ballShadow.position.set(core.ballX, 0.03, core.ballZ);
+  const hScale = Math.max(0.45, 1 - core.ballY * 0.08);
+  state.ballShadow.scale.set(hScale, hScale, 1);
 
-    for (const p of state.players) {
-      p.slideTimer = 0;
-      const celebrating = state.celebrationTeam !== null && p.team === state.celebrationTeam;
-      if (!celebrating) {
-        p.vx = (p.homeX - p.x) * 1.4;
-        p.vz = (p.homeZ - p.z) * 1.4;
-        p.x += p.vx * clampedDt;
-        p.z += p.vz * clampedDt;
-        p.group.position.set(p.x, 0, p.z);
-      }
-      animateLimbs(p, celebrating ? 0 : Math.hypot(p.vx, p.vz), clampedDt, celebrating);
-    }
-
-    if (state.celebrationTimer <= 0) {
-      state.celebrationTeam = null;
-      state.goalSide = 0;
-      resetPlayersForKickoff(state);
-      state.ballX = 0;
-      state.ballY = ballRadius;
-      state.ballZ = 0;
-      state.ballVx = 0;
-      state.ballVy = 0;
-      state.ballVz = 0;
-      state.ballSpinCurve = 0;
-      state.consecutiveTouchCount = 0;
-      state.dribbleHoldTime = 0;
-      state.restartGraceTimer = 0.25;
-      result.whistle = true;
-    }
-
-    result.ballSpeed = Math.hypot(state.ballVx, state.ballVy, state.ballVz);
-    result.hud = buildHudSnapshot(state, manualInput, false, state.lastTouchTeam === 'A');
-    return result;
-  }
-
-  // ===== FASE RESTART (OUT: Lemparan ke Dalam, Tendangan Sudut, Tendangan Gawang) =====
-  if (state.restart) {
-    const r = state.restart;
-    const taker = r.taker;
-    const isManualTaker = Boolean(useManual && state.controlledPlayer === taker);
+  // Sinkronkan cincin restart
+  if (core.restart) {
+    const ringMat = state.restartRingMesh.material as THREE.MeshBasicMaterial;
+    ringMat.color.setHex(core.restart.kind === 'free-kick' ? 0xf43f5e : core.restart.kind === 'throw-in' ? 0x38bdf8 : core.restart.kind === 'corner' ? 0xfacc15 : 0x34d399,);
+    state.restartRingMesh.position.set(core.restart.spotX, 0.06, core.restart.spotZ);
     state.restartRingMesh.visible = true;
     const pulse = 1 + Math.sin(performance.now() * 0.01) * 0.14;
     state.restartRingMesh.scale.set(pulse, pulse, 1);
-
-    const txSpot = r.kind === 'throw-in' ? r.spotX : r.spotX;
-    const tzSpot =
-      r.kind === 'throw-in'
-        ? Math.sign(r.spotZ) * (state.halfD + 0.55)
-        : r.spotZ;
-
-    const dxT = txSpot - taker.x;
-    const dzT = tzSpot - taker.z;
-    const distT = Math.hypot(dxT, dzT);
-
-    if (distT > 0.55 && !r.ready) {
-      const moveSpd = 9.5 + bigRatio * 3.0;
-      taker.vx = (dxT / distT) * Math.min(moveSpd, distT * 5.2);
-      taker.vz = (dzT / distT) * Math.min(moveSpd, distT * 5.2);
-      taker.x += taker.vx * clampedDt;
-      taker.z += taker.vz * clampedDt;
-      taker.facing = Math.atan2(taker.vx, taker.vz);
-      taker.group.position.set(taker.x, 0, taker.z);
-      taker.group.rotation.y = taker.facing;
-      animateLimbs(taker, Math.hypot(taker.vx, taker.vz), clampedDt, false);
-    } else {
-      r.ready = true;
-      taker.vx = 0;
-      taker.vz = 0;
-      taker.x = txSpot;
-      taker.z = tzSpot;
-      taker.group.position.set(taker.x, 0, taker.z);
-
-      let aimX = r.team === 'A' ? 1 : -1;
-      let aimZ = 0;
-      if (r.kind === 'throw-in') {
-        aimX = 0;
-        aimZ = -Math.sign(r.spotZ);
-      } else if (r.kind === 'corner') {
-        aimX = -Math.sign(r.spotX) * 0.85;
-        aimZ = -Math.sign(r.spotZ) * 0.52;
-      } else {
-        aimX = r.team === 'A' ? 1 : -1;
-        aimZ = -r.spotZ * 0.05;
-      }
-      taker.facing = Math.atan2(aimX, aimZ);
-      taker.group.rotation.y = taker.facing;
-      animateLimbs(taker, 0, clampedDt, false, r.kind === 'throw-in');
-    }
-
-    // Posisikan pemain lain secara realistis saat bola mati
-    const defendSignX = r.spotX >= 0 ? 1 : -1;
-    for (const p of state.players) {
-      if (p === taker) continue;
-      let targetX = p.homeX;
-      let targetZ = p.homeZ;
-      if (r.kind === 'corner') {
-        if (p.role === 'kiper' && p.team !== r.team) {
-          targetX = defendSignX * (state.halfW - 1.2);
-          targetZ = Math.sign(r.spotZ) * 0.8;
-        } else if (p.team === r.team) {
-          targetX = defendSignX * (state.halfW - (8 + (p.jerseyNumber % 3) * 3.8));
-          targetZ = ((p.jerseyNumber % 5) - 2) * 3.8;
-        } else {
-          targetX = defendSignX * (state.halfW - (5.5 + (p.jerseyNumber % 3) * 3.0));
-          targetZ = ((p.jerseyNumber % 5) - 2) * 3.2;
-        }
-      } else if (r.kind === 'goal-kick') {
-        if (p.team !== r.team) {
-          targetX = Math.max(-state.halfW + 18, Math.min(state.halfW - 18, p.homeX));
-        }
-      } else if (r.kind === 'throw-in') {
-        const dToSpot = Math.hypot(p.homeX - r.spotX, p.homeZ - r.spotZ);
-        if (dToSpot < 22) {
-          targetX = r.spotX + Math.sign(p.homeX - r.spotX || 1) * 5.2;
-          targetZ = r.spotZ - Math.sign(r.spotZ) * (5.8 + (p.jerseyNumber % 3) * 3.2);
-        }
-      }
-
-      targetX = Math.max(-state.halfW + 1.2, Math.min(state.halfW - 1.2, targetX));
-      targetZ = Math.max(-state.halfD + 1.2, Math.min(state.halfD - 1.2, targetZ));
-      const pdx = targetX - p.x;
-      const pdz = targetZ - p.z;
-      const pdist = Math.hypot(pdx, pdz);
-      if (pdist > 0.35) {
-        p.vx += ((pdx / pdist) * Math.min(5.8, pdist * 2.4) - p.vx) * Math.min(1, clampedDt * 5.5);
-        p.vz += ((pdz / pdist) * Math.min(5.8, pdist * 2.4) - p.vz) * Math.min(1, clampedDt * 5.5);
-        p.x += p.vx * clampedDt;
-        p.z += p.vz * clampedDt;
-        p.facing = Math.atan2(p.vx, p.vz);
-      } else {
-        p.vx *= 0.78;
-        p.vz *= 0.78;
-        p.facing = Math.atan2(state.ballX - p.x, state.ballZ - p.z);
-      }
-      p.group.position.set(p.x, 0, p.z);
-      p.group.rotation.y = p.facing;
-      animateLimbs(p, Math.hypot(p.vx, p.vz), clampedDt, false);
-    }
-
-    // Bola menunggu di tangan (throw-in) atau di titik restart
-    if (r.kind === 'throw-in' && r.ready) {
-      state.ballX = taker.x;
-      state.ballZ = taker.z - Math.sign(r.spotZ) * 0.14;
-      state.ballY = 2.08;
-    } else {
-      state.ballX = r.spotX;
-      state.ballZ = r.spotZ;
-      state.ballY = ballRadius;
-    }
-    state.ballMesh.position.set(state.ballX, state.ballY, state.ballZ);
-    state.ballShadow.position.set(state.ballX, 0.03, state.ballZ);
-    const sScale = Math.max(0.55, 1 - state.ballY * 0.08);
-    state.ballShadow.scale.set(sScale, sScale, 1);
-
-    if (r.ready) {
-      r.readyWait += clampedDt;
-    }
-    r.timer -= clampedDt;
-
-    const manualTrigger = isManualTaker && r.ready && (actions.pass || actions.through || actions.shoot);
-    const autoTrigger = r.ready && (r.readyWait >= (isManualTaker ? 1.8 : 0.75) || r.timer <= 0);
-    const timeoutForce = r.timer <= -1.2;
-
-    if (manualTrigger || autoTrigger || timeoutForce) {
-      let dirX = r.team === 'A' ? 1 : -1;
-      let dirZ = 0;
-      let speed = 15;
-      let vy = 4.2;
-      let spin = 0;
-
-      if (r.kind === 'throw-in') {
-        const inwardZ = -Math.sign(r.spotZ);
-        const mate = findBestPassTarget(state, taker, 0, inwardZ, false, bigRatio, 24);
-        if (mate) {
-          const pdx = mate.x - r.spotX;
-          const pdz = mate.z - r.spotZ;
-          const plen = Math.max(0.1, Math.hypot(pdx, pdz));
-          dirX = pdx / plen;
-          dirZ = pdz / plen;
-          speed = Math.min(18, Math.max(10, 8 + plen * 0.55));
-        } else {
-          dirX = (r.team === 'A' ? 0.35 : -0.35) + (Math.random() - 0.5) * 0.25;
-          dirZ = inwardZ;
-          const l = Math.hypot(dirX, dirZ);
-          dirX /= l; dirZ /= l;
-          speed = 13.5;
-        }
-        if (isManualTaker && manualInput && Math.hypot(manualInput.moveX, manualInput.moveZ) > 0.25) {
-          const fx = manualInput.camFwdX;
-          const fz = manualInput.camFwdZ;
-          const fl = Math.max(0.01, Math.hypot(fx, fz));
-          const ux = (-fz / fl) * manualInput.moveX + (fx / fl) * (-manualInput.moveZ);
-          const uz = (fx / fl) * manualInput.moveX + (fz / fl) * (-manualInput.moveZ);
-          const ul = Math.max(0.1, Math.hypot(ux, uz));
-          if ((uz * inwardZ) > 0.15) {
-            dirX = ux / ul;
-            dirZ = uz / ul;
-          }
-        }
-        state.ballX = r.spotX + dirX * 0.4;
-        state.ballZ = Math.sign(r.spotZ) * (state.halfD - 0.35);
-        state.ballY = 1.95;
-        vy = 3.2;
-      } else if (r.kind === 'corner') {
-        const boxTargetX = defendSignX * (state.halfW - (8.5 + Math.random() * 4.5));
-        const boxTargetZ = (Math.random() - 0.5) * 11.5;
-        const cdx = boxTargetX - r.spotX;
-        const cdz = boxTargetZ - r.spotZ;
-        const clen = Math.max(0.1, Math.hypot(cdx, cdz));
-        dirX = cdx / clen;
-        dirZ = cdz / clen;
-        speed = Math.min(24 + bigRatio * 6, Math.max(15, 10 + clen * 0.52));
-        vy = 7.4 + bigRatio * 2.1;
-        spin = Math.sign(r.spotZ) * defendSignX * -4.2;
-        state.ballX = defendSignX * (state.halfW - 0.65);
-        state.ballZ = Math.sign(r.spotZ) * (state.halfD - 0.65);
-        state.ballY = ballRadius + 0.05;
-        taker.kickAnimTimer = 0.42;
-        taker.kickPowerFlag = true;
-        result.kicked = true;
-        result.isPowerShot = true;
-      } else {
-        // Goal kick: kiper menendang jauh ke depan
-        const targetX = r.team === 'A' ? -state.halfW * 0.1 : state.halfW * 0.1;
-        const targetZ = (Math.random() - 0.5) * state.halfD * 0.9;
-        const gdx = targetX - r.spotX;
-        const gdz = targetZ - r.spotZ;
-        const glen = Math.max(0.1, Math.hypot(gdx, gdz));
-        dirX = gdx / glen;
-        dirZ = gdz / glen;
-        speed = 21 + bigRatio * 9;
-        vy = 7.0 + bigRatio * 2.4;
-        state.ballX = r.spotX + dirX * 0.6;
-        state.ballZ = r.spotZ + dirZ * 0.6;
-        state.ballY = ballRadius + 0.05;
-        taker.kickAnimTimer = 0.42;
-        taker.kickPowerFlag = true;
-        result.kicked = true;
-        result.isPowerShot = true;
-      }
-
-      taker.x = Math.max(-state.halfW + 0.6, Math.min(state.halfW - 0.6, taker.x));
-      taker.z = Math.max(-state.halfD + 0.6, Math.min(state.halfD - 0.6, taker.z));
-      taker.facing = Math.atan2(dirX, dirZ);
-      taker.group.position.set(taker.x, 0, taker.z);
-      taker.group.rotation.y = taker.facing;
-      taker.kickCooldown = 0.55;
-
-      state.ballVx = dirX * speed;
-      state.ballVz = dirZ * speed;
-      state.ballVy = vy;
-      state.ballSpinCurve = spin;
-      state.lastTouchPlayer = taker;
-      state.lastTouchTeam = r.team;
-      state.restart = null;
-      state.restartGraceTimer = 0.35;
-      state.restartRingMesh.visible = false;
-
-      result.kickX = state.ballX;
-      result.kickY = state.ballY;
-      result.kickZ = state.ballZ;
-      result.kickDirX = dirX;
-      result.kickDirZ = dirZ;
-    }
-
-    if (useManual && state.controlledPlayer) {
-      state.activeRingMesh.visible = true;
-      state.activeRingMesh.position.set(state.controlledPlayer.x, 0.045, state.controlledPlayer.z);
-      state.activeArrowMesh.visible = !state.isFirstPerson;
-      if (!state.isFirstPerson) {
-        state.activeArrowMesh.position.set(
-          state.controlledPlayer.x,
-          3.08 + Math.sin(performance.now() * 0.008) * 0.14,
-          state.controlledPlayer.z,
-        );
-      }
-      state.ballPointerMesh.visible = false;
-    } else {
-      state.activeRingMesh.visible = false;
-      state.activeArrowMesh.visible = false;
-      state.ballPointerMesh.visible = false;
-    }
-
-    result.ballSpeed = Math.hypot(state.ballVx, state.ballVy, state.ballVz);
-    result.hud = buildHudSnapshot(state, manualInput, false, r.team === 'A');
-    return result;
+  } else {
+    state.restartRingMesh.visible = false;
   }
 
-  state.restartRingMesh.visible = false;
-
-  // ===== PERMAINAN AKTIF =====
-  let closestA: SimPlayer | null = null;
-  let minDistA = Infinity;
-  let closestB: SimPlayer | null = null;
-  let minDistB = Infinity;
-
-  for (const p of state.players) {
-    if (p.kickCooldown > 0) p.kickCooldown -= clampedDt;
-    if (p.dustCooldown > 0) p.dustCooldown -= clampedDt;
-    if (p.feintTimer > 0) p.feintTimer = Math.max(0, p.feintTimer - clampedDt);
-    if (p.feintCooldown > 0) p.feintCooldown = Math.max(0, p.feintCooldown - clampedDt);
-    if (p.slideTimer > 0) p.slideTimer = Math.max(0, p.slideTimer - clampedDt);
-    if (p.role === 'kiper' || p.team === 'REF') continue;
-    const d = Math.hypot(state.ballX - p.x, state.ballZ - p.z);
-    if (p.team === 'A' && d < minDistA) { minDistA = d; closestA = p; }
-    else if (p.team === 'B' && d < minDistB) { minDistB = d; closestB = p; }
-  }
-
-  const ctrl = useManual ? state.controlledPlayer : null;
-  const ctrlBallDist = ctrl ? Math.hypot(state.ballX - ctrl.x, state.ballZ - ctrl.z) : 99;
-  const ctrlHasBall = Boolean(ctrl && ctrlBallDist < 1.65 && state.ballY < 1.9 && ctrl.kickCooldown <= 0.15);
-  const teamHasBall = ctrlHasBall || (minDistA < 2.2 && minDistA + 0.35 < minDistB);
-
-  if (useManual && ctrl && actions.requestPass && !ctrlHasBall) {
-    state.requestPassTimer = 3.2;
-    result.shout = triggerPlayerShout(state, ctrl, 'pass', undefined, true);
-    result.xpPopups.push({ text: 'Minta Oper!', accent: 'amber' });
-  }
-
-  if (state.consecutiveTouchPlayer) {
-    const holder = state.consecutiveTouchPlayer;
-    if (Math.hypot(state.ballX - holder.x, state.ballZ - holder.z) < 3.6) state.dribbleHoldTime += clampedDt;
-    if (state.lastShoutTimer <= 0 && !result.shout) {
-      const nearestOpp = state.players.find(
-        (m) => m.team !== 'REF' && m.team !== holder.team && Math.hypot(m.x - holder.x, m.z - holder.z) < 3.8,
-      );
-      const teammate = state.players.find((m) => m !== holder && m.team === holder.team && m.role !== 'kiper');
-      if ((state.consecutiveTouchCount >= 3 || state.dribbleHoldTime > 2.6) && teammate) {
-        result.shout = triggerPlayerShout(state, teammate, 'dribble_long');
-        state.dribbleHoldTime = 0; state.consecutiveTouchCount = 0;
-      } else if (nearestOpp && teammate && Math.random() < 0.08) {
-        result.shout = triggerPlayerShout(state, teammate, 'warn');
-      }
-    }
-  }
-
-  for (const p of state.players) {
-    const isManualPlayer = Boolean(ctrl && p === ctrl && manualInput);
-
-    if (isManualPlayer && manualInput) {
-      const rawJoyX = manualInput.moveX;
-      const rawJoyZ = manualInput.moveZ;
-      const joyMag = Math.min(1, Math.hypot(rawJoyX, rawJoyZ));
-
-      const rawFwdX = manualInput.camFwdX;
-      const rawFwdZ = manualInput.camFwdZ;
-      const fwdLen = Math.hypot(rawFwdX, rawFwdZ);
-      const fwdX = fwdLen > 0.01 ? rawFwdX / fwdLen : 0;
-      const fwdZ = fwdLen > 0.01 ? rawFwdZ / fwdLen : -1;
-      const rightX = -fwdZ;
-      const rightZ = fwdX;
-
-      const worldInX = rightX * rawJoyX + fwdX * (-rawJoyZ);
-      const worldInZ = rightZ * rawJoyX + fwdZ * (-rawJoyZ);
-
-      const wantSprint = manualInput.sprint && p.stamina > 8;
-      const isHolding = manualInput.hold;
-
-      if (wantSprint && (joyMag > 0.12 || (!ctrlHasBall && isHolding))) {
-        p.stamina = Math.max(0, p.stamina - staminaDrain * clampedDt);
-      } else if (p.slideTimer > 0) {
-        p.stamina = Math.max(0, p.stamina - 16 * clampedDt);
-      } else {
-        p.stamina = Math.min(100, p.stamina + (joyMag > 0.1 ? staminaRegenMove : staminaRegenIdle) * clampedDt);
-      }
-
-      if (actions.feint && hasCanFeint(p) && ctrlHasBall) {
-        const dirX = joyMag > 0.12 ? worldInX / joyMag : Math.sin(p.facing);
-        const dirZ = joyMag > 0.12 ? worldInZ / joyMag : Math.cos(p.facing);
-        p.vx = dirX * feintBurstSpeed; p.vz = dirZ * feintBurstSpeed;
-        p.feintTimer = 0.28; p.feintCooldown = 0.9;
-        p.stamina = Math.max(0, p.stamina - 10);
-        state.jurusMeter = Math.min(100, state.jurusMeter + 7);
-        state.manualGocekCount += 1;
-        state.ballVx = dirX * (9.8 + bigRatio * 1.8); state.ballVz = dirZ * (9.8 + bigRatio * 1.8); state.ballVy = 0.6;
-        result.xpPopups.push({ text: '+5 XP Gocek!', accent: 'amber' });
-
-        if (state.manualGocekCount >= 3) {
-          const mate = state.players.find((m) => m.team === 'A' && m !== p && m.role !== 'kiper');
-          if (mate) result.shout = triggerPlayerShout(state, mate, 'dribble_long', undefined, true);
-          state.manualGocekCount = 0;
-        }
-      }
-
-      if (actions.tackle && !ctrlHasBall && p.slideTimer <= 0 && p.stamina >= 15) {
-        const toBallX = state.ballX - p.x;
-        const toBallZ = state.ballZ - p.z;
-        const toBallLen = Math.hypot(toBallX, toBallZ);
-        let dirX = joyMag > 0.12 ? worldInX / joyMag : Math.sin(p.facing);
-        let dirZ = joyMag > 0.12 ? worldInZ / joyMag : Math.cos(p.facing);
-        if (toBallLen > 0.1 && toBallLen < 5.5) { dirX = toBallX / toBallLen; dirZ = toBallZ / toBallLen; }
-        p.slideDirX = dirX; p.slideDirZ = dirZ; p.slideTimer = 0.44;
-        p.vx = dirX * slideSpeed; p.vz = dirZ * slideSpeed;
-        p.stamina = Math.max(0, p.stamina - 14);
-        p.facing = Math.atan2(dirX, dirZ);
-        p.group.rotation.y = p.facing;
-      }
-
-      if (p.slideTimer > 0) {
-        p.vx *= Math.pow(0.24, clampedDt);
-        p.vz *= Math.pow(0.24, clampedDt);
-        if (emitDust && p.dustCooldown <= 0) { result.sprintDust.push({ x: p.x, z: p.z }); p.dustCooldown = 0.06; }
-        const bd = Math.hypot(state.ballX - p.x, state.ballZ - p.z);
-        if (bd < 1.55 && p.kickCooldown <= 0 && state.ballY < 1.6) {
-          state.ballVx = p.slideDirX * (10.5 + bigRatio * 2.5) + (Math.random() - 0.5) * 2;
-          state.ballVz = p.slideDirZ * (10.5 + bigRatio * 2.5) + (Math.random() - 0.5) * 2;
-          state.ballVy = 1.4; p.kickCooldown = 0.42;
-          state.lastTouchPlayer = p; state.lastTouchTeam = 'A';
-          state.jurusMeter = Math.min(100, state.jurusMeter + 12);
-          result.kicked = true; result.kickX = state.ballX; result.kickY = 0.35; result.kickZ = state.ballZ;
-          result.kickDirX = p.slideDirX; result.kickDirZ = p.slideDirZ;
-          result.xpPopups.push({ text: '+6 XP Rebut Bola!', accent: 'emerald' });
-          const tackledOpp = state.players.find((m) => m.team === 'B' && Math.hypot(m.x - p.x, m.z - p.z) < 2.2);
-          if (tackledOpp) { tackledOpp.kickCooldown = 0.85; result.shout = triggerPlayerShout(state, tackledOpp, 'ouch', undefined, true); }
-        }
-      } else if (!ctrlHasBall && isHolding) {
-        const dx = state.ballX - p.x;
-        const dz = state.ballZ - p.z;
-        const dist = Math.max(0.01, Math.hypot(dx, dz));
-        const pressSpd = wantSprint ? pressSprintSpeed : jogSpeed;
-        p.vx += ((dx / dist) * Math.min(pressSpd, dist * 4.5) - p.vx) * Math.min(1, clampedDt * 9);
-        p.vz += ((dz / dist) * Math.min(pressSpd, dist * 4.5) - p.vz) * Math.min(1, clampedDt * 9);
-      } else {
-        const baseSpd = isHolding && ctrlHasBall ? holdSpeed : wantSprint ? sprintSpeed : jogSpeed;
-        const boost = p.feintTimer > 0 ? 1.32 : 1.0;
-        p.vx += (worldInX * baseSpd * boost - p.vx) * Math.min(1, clampedDt * 11);
-        p.vz += (worldInZ * baseSpd * boost - p.vz) * Math.min(1, clampedDt * 11);
-      }
-
-      p.x = Math.max(-state.halfW + 0.6, Math.min(state.halfW - 0.6, p.x + p.vx * clampedDt));
-      p.z = Math.max(-state.halfD + 0.6, Math.min(state.halfD - 0.6, p.z + p.vz * clampedDt));
-      p.group.position.set(p.x, 0, p.z);
-
-      const spd = Math.hypot(p.vx, p.vz);
-      if (spd > 0.28 && p.slideTimer <= 0) {
-        const desiredFacing = Math.atan2(p.vx, p.vz);
-        p.facing = lerpAngle(p.facing, desiredFacing, clampedDt * 14);
-        p.group.rotation.y = p.facing;
-      } else if (joyMag > 0.1 && p.slideTimer <= 0) {
-        const desiredFacing = Math.atan2(worldInX, worldInZ);
-        p.facing = lerpAngle(p.facing, desiredFacing, clampedDt * 10);
-        p.group.rotation.y = p.facing;
-      }
-
-      if (emitDust && spd > 4.8 && p.dustCooldown <= 0) {
-        result.sprintDust.push({ x: p.x - (p.vx / spd) * 0.38, z: p.z - (p.vz / spd) * 0.38 });
-        p.dustCooldown = 0.16;
-      }
-
-      animateLimbs(p, spd, clampedDt, false);
-
-      const bDist = Math.hypot(state.ballX - p.x, state.ballZ - p.z);
-      if (bDist < 1.65 && state.ballY < 1.95 && p.kickCooldown <= 0 && p.slideTimer <= 0) {
-        const aimX = joyMag > 0.15 ? worldInX : Math.sin(p.facing);
-        const aimZ = joyMag > 0.15 ? worldInZ : Math.cos(p.facing);
-
-        if (actions.shoot) {
-          const isJurus = state.jurusMeter >= 100;
-          const pwr = isJurus ? 1.0 : actions.shootPower;
-          const oppGoalX = state.halfW;
-          const targetZ = Math.max(-state.goalHalfW * 1.15, Math.min(state.goalHalfW * 1.15, p.z * 0.25 + aimZ * state.goalHalfW * 1.28));
-          const sDx = oppGoalX - p.x;
-          const sDz = targetZ - p.z;
-          const sLen = Math.max(0.1, Math.hypot(sDx, sDz));
-          const shotSpeed = isJurus ? jurusSpeed : shotBase + pwr * shotBonus;
-
-          state.ballVx = (sDx / sLen) * shotSpeed;
-          state.ballVz = (sDz / sLen) * shotSpeed;
-          state.ballVy = isJurus ? 3.8 + bigRatio * 0.8 : 1.5 + pwr * (3.1 + bigRatio * 0.85);
-          state.ballSpinCurve = (isJurus || pwr > 0.55) ? (aimZ >= 0 ? -1 : 1) * (isJurus ? 9.0 : 4.8) : 0;
-
-          const isPower = isJurus || pwr > 0.52;
-          result.kicked = true; result.isPowerShot = isPower;
-          result.kickX = state.ballX; result.kickY = Math.max(0.32, state.ballY); result.kickZ = state.ballZ;
-          result.kickDirX = sDx / sLen; result.kickDirZ = sDz / sLen;
-          result.triggerHitStop = isJurus ? 0.085 : isPower ? 0.048 : 0;
-
-          p.kickCooldown = 0.45; p.kickAnimTimer = isPower ? 0.42 : 0.28; p.kickPowerFlag = isPower;
-          p.facing = Math.atan2(result.kickDirX, result.kickDirZ); p.group.rotation.y = p.facing;
-          state.lastTouchPlayer = p; state.lastTouchTeam = 'A'; state.manualGocekCount = 0;
-
-          if (isJurus) {
-            state.jurusMeter = 0;
-            result.xpPopups.push({ text: '+15 XP TENDANGAN JURUS!', accent: 'rose' });
-            result.shout = triggerPlayerShout(state, p, 'power_shot', 'Rasakan Tendangan Jurus!', true);
-          } else {
-            state.jurusMeter = Math.min(100, state.jurusMeter + 11);
-            result.xpPopups.push({ text: '+8 XP Tendangan', accent: 'amber' });
-            if (isPower) result.shout = triggerPlayerShout(state, p, 'power_shot');
-          }
-        } else if (actions.pass || actions.through) {
-          const isThrough = actions.through;
-          const isLob = actions.passIsLob;
-          const mate = findBestPassTarget(state, p, aimX, aimZ, isThrough, bigRatio);
-          let dirX = aimX; let dirZ = aimZ;
-          let passDist = 18;
-          let passSpeed = isThrough ? 16.2 + bigRatio * 7.2 : isLob ? 14.5 + bigRatio * 7.5 : 13.8 + bigRatio * 5.2;
-
-          if (mate) {
-            const leadBase = Math.min(6.5, Math.max(3.2, state.halfW * 0.11));
-            const leadX = isThrough ? mate.x + leadBase + mate.vx * 0.45 : mate.x + mate.vx * 0.2;
-            const leadZ = isThrough ? mate.z + mate.vz * 0.35 : mate.z + mate.vz * 0.2;
-            const pdx = leadX - p.x; const pdz = leadZ - p.z;
-            const plen = Math.max(0.1, Math.hypot(pdx, pdz));
-            passDist = plen;
-            dirX = pdx / plen; dirZ = pdz / plen;
-            passSpeed = Math.min(passMax, Math.max(passMin, passBase + plen * passPerM));
-          } else {
-            const alen = Math.max(0.1, Math.hypot(dirX, dirZ));
-            dirX /= alen; dirZ /= alen;
-          }
-
-          state.ballVx = dirX * passSpeed; state.ballVz = dirZ * passSpeed;
-          state.ballVy = isLob
-            ? Math.min(lobMaxVy, lobBaseVy + passDist * lobPerM)
-            : isThrough ? 1.8 + bigRatio * 0.6 : 0.9 + bigRatio * 0.3;
-          state.ballSpinCurve = 0;
-
-          result.kicked = true; result.isPowerShot = false;
-          result.kickX = state.ballX; result.kickY = 0.32; result.kickZ = state.ballZ;
-          result.kickDirX = dirX; result.kickDirZ = dirZ;
-
-          p.kickCooldown = 0.38; p.kickAnimTimer = 0.26; p.kickPowerFlag = false;
-          p.facing = Math.atan2(dirX, dirZ); p.group.rotation.y = p.facing;
-          state.lastTouchPlayer = p; state.lastTouchTeam = 'A'; state.manualGocekCount = 0;
-          state.jurusMeter = Math.min(100, state.jurusMeter + (isThrough ? 9 : 7));
-          result.xpPopups.push({
-            text: isThrough ? '+4 XP Terobos' : isLob ? '+4 XP Umpan Lambung' : '+3 XP Operan',
-            accent: 'sky',
-          });
-          if (mate && Math.random() < 0.55) result.shout = triggerPlayerShout(state, mate, 'pass');
-        } else {
-          const holdTight = isHolding ? 0.65 : state.isFirstPerson ? 1.24 : 0.88;
-          const frontX = p.x + Math.sin(p.facing) * holdTight;
-          const frontZ = p.z + Math.cos(p.facing) * holdTight;
-          const pull = isHolding ? 16 : 11;
-          state.ballVx += (frontX - state.ballX) * pull * clampedDt * 8;
-          state.ballVz += (frontZ - state.ballZ) * pull * clampedDt * 8;
-          const maxDribbleSpd = spd + 2.4;
-          const currBallSpd = Math.hypot(state.ballVx, state.ballVz);
-          if (currBallSpd > maxDribbleSpd) {
-            state.ballVx = (state.ballVx / currBallSpd) * maxDribbleSpd;
-            state.ballVz = (state.ballVz / currBallSpd) * maxDribbleSpd;
-          }
-          if (state.lastTouchTeam === 'B') {
-            state.jurusMeter = Math.min(100, state.jurusMeter + 10);
-            result.xpPopups.push({ text: '+6 XP Rebut Bola', accent: 'emerald' });
-          }
-          state.lastTouchPlayer = p; state.lastTouchTeam = 'A'; state.consecutiveTouchPlayer = p;
-        }
-      }
-      continue;
-    }
-
-    // --- PERGERAKAN AI ---
-    let targetX = p.homeX; let targetZ = p.homeZ; let maxSpeed = 5.5 + bigRatio * 1.4;
-    if (p.role === 'kiper') {
-      targetX = p.homeX;
-      targetZ = Math.max(-state.goalHalfW * 0.88, Math.min(state.goalHalfW * 0.88, state.ballZ * 0.65));
-      maxSpeed = 6.2 + bigRatio * 1.2;
-    } else if (p === closestA && (!useManual || !ctrlHasBall)) {
-      targetX = state.ballX; targetZ = state.ballZ; maxSpeed = 7.3 + bigRatio * 1.3;
-    } else if (p === closestB) {
-      targetX = state.ballX; targetZ = state.ballZ; maxSpeed = useManual ? 6.5 + bigRatio * 1.5 : 7.5 + bigRatio * 1.2;
-    } else if (useManual && p.team === 'A') {
-      const pushForward = teamHasBall ? state.halfW * 0.22 : -state.halfW * 0.08;
-      targetX = Math.max(-state.halfW + 3, Math.min(state.halfW - 4, p.homeX * 0.72 + state.ballX * 0.42 + pushForward));
-      targetZ = Math.max(-state.halfD + 2.5, Math.min(state.halfD - 2.5, p.homeZ * 0.8 + state.ballZ * 0.28));
-      maxSpeed = 6.2 + bigRatio * 1.3;
-    } else {
-      targetX = Math.max(-state.halfW + 2.5, Math.min(state.halfW - 2.5, p.homeX * 0.78 + state.ballX * 0.36));
-      targetZ = Math.max(-state.halfD + 2.5, Math.min(state.halfD - 2.5, p.homeZ * 0.82 + state.ballZ * 0.26));
-    }
-
-    const dx = targetX - p.x; const dz = targetZ - p.z;
-    const dist = Math.hypot(dx, dz);
-    if (dist > 0.2) {
-      p.vx += ((dx / dist) * Math.min(maxSpeed, dist * 3.6) - p.vx) * Math.min(1, clampedDt * 6.8);
-      p.vz += ((dz / dist) * Math.min(maxSpeed, dist * 3.6) - p.vz) * Math.min(1, clampedDt * 6.8);
-    } else { p.vx *= 0.82; p.vz *= 0.82; }
-
-    p.x = Math.max(-state.halfW + 0.6, Math.min(state.halfW - 0.6, p.x + p.vx * clampedDt));
-    p.z = Math.max(-state.halfD + 0.6, Math.min(state.halfD - 0.6, p.z + p.vz * clampedDt));
-    p.group.position.set(p.x, 0, p.z);
-
-    const speed = Math.hypot(p.vx, p.vz);
-    if (speed > 0.45) { p.facing = Math.atan2(p.vx, p.vz); p.group.rotation.y = p.facing; }
-    else { p.group.rotation.y = Math.atan2(state.ballX - p.x, state.ballZ - p.z); }
-
-    if (emitDust && speed > 4.4 && p.dustCooldown <= 0) {
-      result.sprintDust.push({ x: p.x - (p.vx / speed) * 0.38, z: p.z - (p.vz / speed) * 0.38 });
-      p.dustCooldown = 0.2 + Math.random() * 0.14;
-    }
-
-    animateLimbs(p, speed, clampedDt, false);
-
-    if (p.team !== 'REF' && p.kickCooldown <= 0 && state.ballY < 2.1) {
-      const bd = Math.hypot(state.ballX - p.x, state.ballZ - p.z);
-      const reach = p.role === 'kiper' ? 1.48 : 1.08;
-      const shielded = p.team === 'B' && ctrlHasBall && Boolean(manualInput?.hold) && Math.random() < 0.72;
-
-      if (bd < reach && !shielded) {
-        const oppGoalX = p.team === 'A' ? state.halfW : -state.halfW;
-        const distToGoal = Math.hypot(oppGoalX - p.x, p.z);
-        const dirGoalX = (oppGoalX - p.x) / Math.max(0.1, distToGoal);
-
-        if (state.consecutiveTouchPlayer === p) state.consecutiveTouchCount += 1;
-        else { state.consecutiveTouchPlayer = p; state.consecutiveTouchCount = 1; state.dribbleHoldTime = 0; }
-
-        let isPowerShot = false;
-        let shoutCandidate: { speaker: SimPlayer; cat: ShoutCategory } | null = null;
-
-        if (p.team === 'A' && ctrl && p !== ctrl && state.requestPassTimer > 0) {
-          const pdx = ctrl.x + ctrl.vx * 0.25 - p.x;
-          const pdz = ctrl.z + ctrl.vz * 0.25 - p.z;
-          const plen = Math.max(0.1, Math.hypot(pdx, pdz));
-          const passPow = Math.min(passMax, Math.max(passMin, passBase + plen * passPerM));
-          state.ballVx = (pdx / plen) * passPow;
-          state.ballVz = (pdz / plen) * passPow;
-          state.ballVy = plen > 24 ? Math.min(lobMaxVy, lobBaseVy + plen * 0.08) : 1.3 + bigRatio * 0.4;
-          state.ballSpinCurve = 0;
-          state.requestPassTimer = 0;
-        } else if (p.role === 'kiper') {
-          const incomingSpd = Math.hypot(state.ballVx, state.ballVz);
-          // Kiper menepis bola kencang ke sisi luar agar bisa memicu tendangan sudut alami
-          if (incomingSpd > 24 && Math.random() < 0.26) {
-            state.ballVx = -dirGoalX * (8.5 + Math.random() * 4);
-            state.ballVz = (Math.random() > 0.5 ? 1 : -1) * (13 + Math.random() * 5);
-            state.ballVy = 2.6 + Math.random() * 2.2;
-            state.ballSpinCurve = 0;
-          } else {
-            state.ballVx = dirGoalX * (18.5 + bigRatio * 7.5 + Math.random() * (5.0 + bigRatio * 2.5));
-            state.ballVy = 5.4 + bigRatio * 2.2 + Math.random() * 2.6;
-            state.ballVz = (Math.random() - 0.5) * (9.5 + bigRatio * 4.0);
-            state.ballSpinCurve = (Math.random() - 0.5) * 2.2;
-          }
-          isPowerShot = true;
-        } else if (distToGoal < shootRange && Math.random() < 0.54) {
-          // Sedikit sebaran agar tembakan bisa gol, kena tiang, atau melenceng (tendangan gawang)
-          const aimZ = (Math.random() - 0.5) * (state.goalHalfW * 2.25);
-          const aimLen = Math.hypot(oppGoalX - p.x, aimZ - p.z);
-          const power = 20.5 + bigRatio * 7.0 + Math.random() * (6.0 + bigRatio * 2.5);
-          state.ballVx = ((oppGoalX - p.x) / aimLen) * power;
-          state.ballVz = ((aimZ - p.z) / aimLen) * power;
-          state.ballVy = 1.8 + Math.random() * (2.6 + bigRatio * 1.1);
-          state.ballSpinCurve = (Math.random() > 0.5 ? 1 : -1) * (3.6 + Math.random() * 4.0);
-          isPowerShot = true;
-          shoutCandidate = { speaker: p, cat: 'power_shot' };
-        } else if (Math.random() < 0.4) {
-          const targetTeammate = findBestPassTarget(
-            state, p, dirGoalX, 0, true, bigRatio, Math.max(18, state.halfW * 0.7),
-          );
-          if (targetTeammate) {
-            const passDx = targetTeammate.x - p.x; const passDz = targetTeammate.z - p.z;
-            const passLen = Math.max(0.1, Math.hypot(passDx, passDz));
-            const passPow = Math.min(passMax, Math.max(passMin, passBase + passLen * passPerM));
-            state.ballVx = (passDx / passLen) * passPow;
-            state.ballVz = (passDz / passLen) * passPow;
-            state.ballVy = passLen > 24 ? Math.min(lobMaxVy, lobBaseVy + passLen * 0.08) : 1.2 + Math.random() * 1.4;
-            state.ballSpinCurve = 0;
-            shoutCandidate = { speaker: targetTeammate, cat: 'pass' };
-          } else {
-            state.ballVx = dirGoalX * (13.5 + bigRatio * 4.5);
-            state.ballVz = (Math.random() - 0.5) * 6.5 - Math.sign(p.z) * (Math.abs(p.z) > state.halfD - 4 ? 3.5 : 0);
-            state.ballVy = 1.2; state.ballSpinCurve = 0;
-          }
-        } else {
-          // Dribble AI dijaga agak masuk bila sudah terlalu mepet garis samping
-          const pullIn = Math.abs(p.z) > state.halfD - 3.5 ? -Math.sign(p.z) * 2.2 : 0;
-          state.ballVx = dirGoalX * (9.2 + bigRatio * 3.0) + (Math.random() - 0.5) * 2.2;
-          state.ballVz = (Math.random() - 0.5) * 4.0 + pullIn - p.z * 0.06;
-          state.ballVy = 0.4; state.ballSpinCurve = 0;
-        }
-
-        const shotLen = Math.max(0.01, Math.hypot(state.ballVx, state.ballVz));
-        result.kicked = true; result.isPowerShot = isPowerShot;
-        result.kickX = state.ballX; result.kickY = Math.max(0.32, state.ballY); result.kickZ = state.ballZ;
-        result.kickDirX = state.ballVx / shotLen; result.kickDirZ = state.ballVz / shotLen;
-        result.triggerHitStop = isPowerShot ? 0.048 : 0;
-
-        p.kickCooldown = isPowerShot ? 0.55 : 0.46; p.kickAnimTimer = isPowerShot ? 0.42 : 0.28;
-        p.kickPowerFlag = isPowerShot; p.group.rotation.y = Math.atan2(result.kickDirX, result.kickDirZ);
-
-        const bumpedOpp = state.players.find((m) => m.team !== 'REF' && m.team !== p.team && Math.hypot(m.x - p.x, m.z - p.z) < 1.25);
-        if (bumpedOpp && !result.shout && Math.random() < 0.6) result.shout = triggerPlayerShout(state, bumpedOpp, 'ouch');
-        else if (shoutCandidate && !result.shout && Math.random() < 0.58) result.shout = triggerPlayerShout(state, shoutCandidate.speaker, shoutCandidate.cat);
-
-        state.lastTouchPlayer = p; state.lastTouchTeam = p.team === 'B' ? 'B' : 'A';
-      }
-    }
-  }
-
-  // Indikator pemain aktif & arah bola
-  if (useManual && state.controlledPlayer) {
+  // Sinkronkan indikator pemain aktif & panah arah bola
+  if (core.showActiveRing && state.controlledPlayer) {
     const c = state.controlledPlayer;
     state.activeRingMesh.visible = true;
     state.activeRingMesh.position.set(c.x, 0.045, c.z);
     state.activeArrowMesh.visible = !state.isFirstPerson;
     if (!state.isFirstPerson) {
-      state.activeArrowMesh.position.set(c.x, 3.08 + Math.sin(performance.now() * 0.008) * 0.14, c.z);
-      state.activeArrowMesh.rotation.y += clampedDt * 3.2;
+      state.activeArrowMesh.position.set(
+        c.x,
+        3.08 + Math.sin(performance.now() * 0.008) * 0.14,
+        c.z,
+      );
+      state.activeArrowMesh.rotation.y += clampedFrameDt * 3.2;
     }
-
-    const bdx = state.ballX - c.x;
-    const bdz = state.ballZ - c.z;
-    const bdist = Math.hypot(bdx, bdz);
-    if (bdist > 3.2) {
+    if (core.showBallPointer) {
+      const dx = core.ballX - c.x;
+      const dz = core.ballZ - c.z;
+      const dist = Math.hypot(dx, dz) || 1;
+      const nx = dx / dist;
+      const nz = dz / dist;
       state.ballPointerMesh.visible = true;
-      const nx = bdx / bdist; const nz = bdz / bdist;
       state.ballPointerMesh.position.set(c.x + nx * 1.32, 0.18, c.z + nz * 1.32);
       state.ballPointerMesh.rotation.y = Math.atan2(nx, nz);
     } else {
@@ -2500,221 +1453,176 @@ export function stepArenaSimulation(
     state.ballPointerMesh.visible = false;
   }
 
-  // ===== INTEGRASI FISIKA BOLA + DETEKSI TIANG/MISTAR, GOL, DAN OUT =====
-  const prevX = state.ballX;
-  const prevY = state.ballY;
-  const prevZ = state.ballZ;
-
-  if (state.ballY > ballRadius + 0.08 && Math.abs(state.ballSpinCurve) > 0.05) {
-    const hSpd = Math.hypot(state.ballVx, state.ballVz);
-    if (hSpd > 6) {
-      state.ballVx += (-state.ballVz / hSpd) * state.ballSpinCurve * clampedDt;
-      state.ballVz += (state.ballVx / hSpd) * state.ballSpinCurve * clampedDt;
-    }
-    state.ballSpinCurve *= Math.pow(0.45, clampedDt);
-  }
-
-  state.ballVy -= gravity * clampedDt;
-  state.ballX += state.ballVx * clampedDt;
-  state.ballY += state.ballVy * clampedDt;
-  state.ballZ += state.ballVz * clampedDt;
-
-  if (state.ballY <= ballRadius) {
-    state.ballY = ballRadius;
-    state.ballVy = Math.abs(state.ballVy) > 1.2 ? -state.ballVy * 0.54 : 0;
-    state.ballVx *= Math.pow(groundKeep, clampedDt);
-    state.ballVz *= Math.pow(groundKeep, clampedDt);
-    state.ballSpinCurve *= 0.45;
-  } else {
-    state.ballVx *= Math.pow(airKeep, clampedDt);
-    state.ballVz *= Math.pow(airKeep, clampedDt);
-  }
-
-  // Cek pantulan fisik tiang vertikal & mistar gawang
-  const postRadius = 0.09;
-  const hitDist = ballRadius + postRadius;
-  let goalTriggered = false;
-
-  for (const s of [-1, 1] as const) {
-    const gx = s * state.halfW;
-    if (Math.abs(state.ballX - gx) > hitDist + 0.35) continue;
-
-    // 2 tiang vertikal
-    if (state.ballY <= state.goalHeight + hitDist) {
-      for (const pz of [-state.goalHalfW, state.goalHalfW]) {
-        const dxp = state.ballX - gx;
-        const dzp = state.ballZ - pz;
-        const d = Math.hypot(dxp, dzp);
-        if (d > 0.0001 && d < hitDist) {
-          const nx = dxp / d;
-          const nz = dzp / d;
-          state.ballX = gx + nx * hitDist;
-          state.ballZ = pz + nz * hitDist;
-          const vn = state.ballVx * nx + state.ballVz * nz;
-          if (vn < 0) {
-            state.ballVx = (state.ballVx - 2 * vn * nx) * 0.78;
-            state.ballVz = (state.ballVz - 2 * vn * nz) * 0.78;
-            if (Math.hypot(state.ballVx, state.ballVz) > 4) {
-              result.hitPost = true;
-              if (state.lastTouchPlayer) {
-                result.shout = triggerPlayerShout(state, state.lastTouchPlayer, 'post', 'Aduh, kena tiang!', true);
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // Mistar horizontal
-    if (Math.abs(state.ballZ) <= state.goalHalfW + hitDist) {
-      const dxp = state.ballX - gx;
-      const dyp = state.ballY - state.goalHeight;
-      const d = Math.hypot(dxp, dyp);
-      if (d > 0.0001 && d < hitDist) {
-        const nx = dxp / d;
-        const ny = dyp / d;
-        state.ballX = gx + nx * hitDist;
-        state.ballY = state.goalHeight + ny * hitDist;
-        const vn = state.ballVx * nx + state.ballVy * ny;
-        if (vn < 0) {
-          state.ballVx = (state.ballVx - 2 * vn * nx) * 0.78;
-          state.ballVy = (state.ballVy - 2 * vn * ny) * 0.78;
-          if (Math.hypot(state.ballVx, state.ballVy) > 4) {
-            result.hitPost = true;
-            if (state.lastTouchPlayer) {
-              result.shout = triggerPlayerShout(state, state.lastTouchPlayer, 'post', 'Kena mistar!', true);
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // Cek apakah bola melewati garis gawang (di DALAM mulut gawang -> GOOOOL!)
-  for (const s of [-1, 1] as const) {
-    const gx = s * state.halfW;
-    if (state.ballX * s > state.halfW + ballRadius * 0.1) {
-      const denom = state.ballX - prevX;
-      const t = Math.abs(denom) > 0.0001 ? Math.max(0, Math.min(1, (gx - prevX) / denom)) : 1;
-      const crossZ = prevZ + (state.ballZ - prevZ) * t;
-      const crossY = prevY + (state.ballY - prevY) * t;
-      const inMouthZ = Math.abs(crossZ) < state.goalHalfW - ballRadius * 0.25;
-      const inMouthY = crossY < state.goalHeight - ballRadius * 0.18;
-
-      if (inMouthZ && inMouthY) {
-        goalTriggered = true;
-        const scoringTeam: 'A' | 'B' = s === 1 ? 'A' : 'B';
-        if (scoringTeam === 'A') {
-          state.simScoreA += 1;
-          state.jurusMeter = Math.min(100, state.jurusMeter + 22);
-          result.xpPopups.push({ text: '+20 XP GOOOOL!', accent: 'rose' });
-        } else {
-          state.simScoreB += 1;
-        }
-
-        state.goalSide = s;
-        state.celebrationTimer = 3.2;
-        state.celebrationTeam = scoringTeam;
-        // Biarkan bola masuk sedikit ke jaring agar riak jaring tampak natural
-        state.ballVx *= 0.58;
-        state.ballVz *= 0.58;
-        state.ballSpinCurve = 0;
-
-        const isOwnGoal = Boolean(state.lastTouchPlayer && state.lastTouchPlayer.team !== scoringTeam);
-        const scorer =
-          !isOwnGoal && state.lastTouchPlayer
-            ? state.lastTouchPlayer
-            : state.players.find((p) => p.team === scoringTeam && p.role !== 'kiper') ??
-              state.players.find((p) => p.team === scoringTeam) ??
-              null;
-        const shoutSpeaker = isOwnGoal && state.lastTouchPlayer ? state.lastTouchPlayer : scorer;
-        if (shoutSpeaker) {
-          result.shout = triggerPlayerShout(
-            state,
-            shoutSpeaker,
-            isOwnGoal ? 'ouch' : 'goal',
-            isOwnGoal ? 'Yah, gol bunuh diri!' : undefined,
-            true,
-          );
-        }
-
-        const displayScorerName = isOwnGoal && state.lastTouchPlayer
-          ? `${state.lastTouchPlayer.name} (BD)`
-          : scorer?.name ?? `Tim ${scoringTeam}`;
-
-        result.goal = {
-          scoringTeam,
-          scorerName: displayScorerName,
-          scorerJersey: isOwnGoal && state.lastTouchPlayer
-            ? state.lastTouchPlayer.jerseyNumber
-            : scorer?.jerseyNumber ?? 9,
-          isOwnGoal,
-        };
-        result.whistle = true;
-        break;
-      }
-    }
-  }
-
-  // Cek OUT (hanya bila bukan gol dan bukan masa jeda setelah kick-off/restart)
-  if (!goalTriggered && state.restartGraceTimer <= 0) {
-    const outEndLine = Math.abs(state.ballX) > state.halfW + ballRadius * 0.5;
-    const outSideLine = Math.abs(state.ballZ) > state.halfD + ballRadius * 0.5;
-
-    if (outEndLine) {
-      // Pastikan bukan bola yang masih sedang meluncur pelan tepat di dalam mulut gawang
-      const inMouthZNow = Math.abs(state.ballZ) < state.goalHalfW - ballRadius * 0.25;
-      const inMouthYNow = state.ballY < state.goalHeight - ballRadius * 0.18;
-      if (!(inMouthZNow && inMouthYNow)) {
-        const sideX = Math.sign(state.ballX);
-        const defendingTeam: 'A' | 'B' = sideX === 1 ? 'B' : 'A';
-        const attackingTeam: 'A' | 'B' = sideX === 1 ? 'A' : 'B';
-
-        if (state.lastTouchTeam === defendingTeam) {
-          // Tendangan Sudut (Corner Kick)
-          const cornerZSign = state.ballZ >= 0 ? 1 : -1;
-          triggerOutRestart(
-            state,
-            'corner',
-            attackingTeam,
-            sideX * (state.halfW - 0.15),
-            cornerZSign * (state.halfD - 0.15),
-            result,
-          );
-        } else {
-          // Tendangan Gawang (Goal Kick)
-          const gkZSign = state.ballZ >= 0 ? 1 : -1;
-          triggerOutRestart(
-            state,
-            'goal-kick',
-            defendingTeam,
-            sideX * (state.halfW - (state.kind === 'football' ? 5.4 : 4.0)),
-            gkZSign * (state.kind === 'football' ? 4.2 : 2.5),
-            result,
-          );
-        }
-      }
-    } else if (outSideLine) {
-      // Lemparan ke Dalam (Throw-in)
-      const throwTeam: 'A' | 'B' = state.lastTouchTeam === 'A' ? 'B' : 'A';
-      const clampedSpotX = Math.max(-state.halfW + 1.4, Math.min(state.halfW - 1.4, state.ballX));
-      const spotZ = Math.sign(state.ballZ) * (state.halfD + 0.12);
-      triggerOutRestart(state, 'throw-in', throwTeam, clampedSpotX, spotZ, result);
-    }
-  }
-
-  state.ballMesh.position.set(state.ballX, state.ballY, state.ballZ);
-  state.ballMesh.rotation.z -= state.ballVx * clampedDt * 1.45;
-  state.ballMesh.rotation.x += state.ballVz * clampedDt * 1.45;
-  const hScale = Math.max(0.45, 1 - state.ballY * 0.08);
-  state.ballShadow.position.set(state.ballX, 0.03, state.ballZ);
-  state.ballShadow.scale.set(hScale, hScale, 1);
-
-  result.ballSpeed = Math.hypot(state.ballVx, state.ballVy, state.ballVz);
-  result.hud = buildHudSnapshot(state, manualInput, ctrlHasBall, teamHasBall);
-  return result;
+  updateShoutBubbles(state.players, clampedFrameDt);
 }
 
-function hasCanFeint(p: SimPlayer) {
-  return p.feintCooldown <= 0 && p.slideTimer <= 0 && p.stamina >= 12;
+export function stepArenaSimulation(
+  state: ArenaSimState,
+  dt: number,
+  isLive: boolean,
+  manualInput?: ManualControlInput,
+): SimStepResult {
+  // Sinkronkan flag sudut pandang ke core sebelum step fixed-timestep
+  state.core.isFirstPerson = state.isFirstPerson;
+
+  const step = stepMatchCore(state.core, dt, isLive, manualInput);
+
+  if (step.shoutRequests.length > 0) {
+    for (const req of step.shoutRequests) {
+      renderPlayerShout(state, req);
+    }
+  }
+
+  syncVisualsFromCore(state, dt);
+  return step;
+}
+export function renderCoreShout(state: ArenaSimState, req: CoreShoutRequest) {
+  renderPlayerShout(state, req);
+}
+
+/**
+ * Menerapkan snapshot dari server WebSocket ke visual Three.js dengan interpolasi (lerp) 60 FPS.
+ * Slot yang melompat jauh (> 8 m, misal reset kickoff) langsung di-snap agar tidak meluncur aneh.
+ */
+export function applyRemoteSnapshotFrame(
+  state: ArenaSimState,
+  snap: CoreMatchSnapshot,
+  frameDt: number,
+  localPlayerIndex: number | null,
+  hudExtra?: CorePlayerHudExtra | null,
+) {
+  const clampedDt = Math.min(0.05, Math.max(0.001, frameDt));
+  const alpha = Math.min(1, clampedDt * 18);
+
+  // Sinkronkan kontrol pemain lokal
+  if (localPlayerIndex !== null && state.players[localPlayerIndex]) {
+    state.controlledPlayer = state.players[localPlayerIndex];
+    state.core.controlledPlayer = state.core.players[localPlayerIndex] ?? null;
+  }
+
+  for (let i = 0; i < snap.players.length; i += 1) {
+    const sp = snap.players[i];
+    const vp = state.players[sp.i];
+    if (!vp) continue;
+    const distJump = Math.hypot(sp.x - vp.x, sp.z - vp.z);
+    if (distJump > 8.0) {
+      vp.x = sp.x;
+      vp.z = sp.z;
+      vp.facing = sp.f;
+    } else {
+      vp.x += (sp.x - vp.x) * alpha;
+      vp.z += (sp.z - vp.z) * alpha;
+      vp.facing = lerpAngle(vp.facing, sp.f, alpha);
+    }
+    vp.vx = sp.vx;
+    vp.vz = sp.vz;
+    vp.stamina = sp.st;
+    vp.kickAnimTimer = sp.ka;
+    vp.kickPowerFlag = sp.kp;
+    vp.slideTimer = sp.sl;
+    vp.feintTimer = sp.ft;
+    vp.animSpeed = sp.as;
+    const isCelebrating = snap.celebrationTimer > 0 && sp.ac;
+    const isThrowIn = Boolean(snap.restart) && sp.at;
+    vp.animCelebrating = isCelebrating;
+    vp.animThrowIn = isThrowIn;
+
+    vp.group.position.set(vp.x, 0, vp.z);
+    vp.group.rotation.y = vp.facing;
+    animateLimbs(vp, vp.animSpeed, clampedDt, isCelebrating, isThrowIn);
+  }
+
+  // Interpolasi bola & bayangan
+  const bJump = Math.hypot(snap.ball.x - state.ballX, snap.ball.z - state.ballZ);
+  if (bJump > 8.0) {
+    state.ballX = snap.ball.x;
+    state.ballY = snap.ball.y;
+    state.ballZ = snap.ball.z;
+  } else {
+    state.ballX += (snap.ball.x - state.ballX) * alpha;
+    state.ballY += (snap.ball.y - state.ballY) * alpha;
+    state.ballZ += (snap.ball.z - state.ballZ) * alpha;
+  }
+  state.ballVx = snap.ball.vx;
+  state.ballVy = snap.ball.vy;
+  state.ballVz = snap.ball.vz;
+  state.ballSpinCurve = snap.ball.curve;
+  state.ballMesh.position.set(state.ballX, state.ballY, state.ballZ);
+  state.ballMesh.rotation.x = snap.ball.rotX;
+  state.ballMesh.rotation.z = snap.ball.rotZ;
+  state.ballShadow.position.set(state.ballX, 0.03, state.ballZ);
+  const hScale = Math.max(0.45, 1 - state.ballY * 0.08);
+  state.ballShadow.scale.set(hScale, hScale, 1);
+
+  state.simScoreA = snap.scoreA;
+  state.simScoreB = snap.scoreB;
+  state.lastTouchTeam = snap.lastTouchTeam;
+  state.celebrationTimer = snap.celebrationTimer;
+  state.celebrationTeam = snap.celebrationTeam;
+  state.goalSide = snap.goalSide;
+  if (hudExtra) {
+    state.jurusMeter = hudExtra.j;
+    state.requestPassTimer = hudExtra.rp;
+  }
+
+  state.restart = snap.restart
+    ? {
+        ...snap.restart,
+        readyWait: 0,
+        taker: state.players[snap.restart.takerIndex] ?? state.players[0],
+      }
+    : null;
+
+  if (snap.restart) {
+    const ringMat = state.restartRingMesh.material as THREE.MeshBasicMaterial;
+    ringMat.color.setHex(
+      snap.restart.kind === 'free-kick'
+        ? 0xf43f5e
+        : snap.restart.kind === 'throw-in'
+          ? 0x38bdf8
+          : snap.restart.kind === 'corner'
+            ? 0xfacc15
+            : 0x22c55e,
+    );
+    state.restartRingMesh.position.set(snap.restart.spotX, 0.06, snap.restart.spotZ);
+    state.restartRingMesh.visible = true;
+    const pulse = 1 + Math.sin(performance.now() * 0.01) * 0.14;
+    state.restartRingMesh.scale.set(pulse, pulse, 1);
+  } else {
+    state.restartRingMesh.visible = false;
+  }
+
+  if (state.controlledPlayer && !snap.matchEnded) {
+    const c = state.controlledPlayer;
+    state.activeRingMesh.visible = true;
+    state.activeRingMesh.position.set(c.x, 0.045, c.z);
+    state.activeArrowMesh.visible = !state.isFirstPerson;
+    if (!state.isFirstPerson) {
+      state.activeArrowMesh.position.set(
+        c.x,
+        3.08 + Math.sin(performance.now() * 0.008) * 0.14,
+        c.z,
+      );
+      state.activeArrowMesh.rotation.y += clampedDt * 3.2;
+    }
+    const dx = state.ballX - c.x;
+    const dz = state.ballZ - c.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    if (dist > 7.5) {
+      const nx = dx / dist;
+      const nz = dz / dist;
+      state.ballPointerMesh.visible = true;
+      state.ballPointerMesh.position.set(c.x + nx * 1.32, 0.18, c.z + nz * 1.32);
+      state.ballPointerMesh.rotation.y = Math.atan2(nx, nz);
+    } else {
+      state.ballPointerMesh.visible = false;
+    }
+  } else {
+    state.activeRingMesh.visible = false;
+    state.activeArrowMesh.visible = false;
+    state.ballPointerMesh.visible = false;
+  }
+
+  updateShoutBubbles(state.players, clampedDt);
+  void normalizeAngle;
 }

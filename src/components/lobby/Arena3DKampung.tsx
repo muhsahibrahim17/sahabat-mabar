@@ -1,4 +1,6 @@
+import type { CoreMatchSnapshot, CorePlayerHudExtra } from '../../shared/matchCore/index.ts';
 import { useEffect, useRef, useState } from 'react';
+import { createMultiplayerClient, resolveMultiplayerUrl, type MultiplayerStatus } from '../../lib/multiplayerClient';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { MobileLandscapePrompt } from './MobileLandscapePrompt';
@@ -55,6 +57,8 @@ import {
   updatePovDirection,
   createArenaSimulation,
   stepArenaSimulation,
+  applyRemoteSnapshotFrame,
+  renderCoreShout,
   type GoalEvent,
   type RestartEvent,
 } from './arenaSimulation';
@@ -65,7 +69,7 @@ import {
   type ManualHudSnapshot,
   type XpPopupItem,
 } from './VirtualGamepad';
-import type { GameId, MabarSession, ParticipantTicket } from '../../types/mabar';
+import type { GameId, MabarSession, ParticipantTicket, GoalScorerRecord } from '../../types/mabar';
 
 export type CameraPreset =
   | 'first-person'
@@ -82,8 +86,13 @@ interface Arena3DKampungProps {
   approvedTickets: ParticipantTicket[];
   myTicketCode: string | null;
   isLive: boolean;
+  canControl?: boolean;
+  onScoreChange?: (scoreA: number, scoreB: number, scorers: GoalScorerRecord[]) => void;
+  onMatchEnd?: (scoreA: number, scoreB: number, scorers: GoalScorerRecord[]) => void;
   onSwitch2D: () => void;
 }
+
+const MATCH_DURATION_SECONDS = 300; // 5 menit (berakhir dengan tulisan Maghrib)
 
 const CAMERA_OPTIONS: Array<{
   id: CameraPreset;
@@ -250,6 +259,9 @@ export function Arena3DKampung({
   approvedTickets,
   myTicketCode,
   isLive,
+  canControl = false,
+  onScoreChange,
+  onMatchEnd,
   onSwitch2D,
 }: Arena3DKampungProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -347,6 +359,9 @@ export function Arena3DKampung({
   const [goalBanner, setGoalBanner] = useState<GoalEvent | null>(null);
   const [restartBanner, setRestartBanner] = useState<RestartEvent | null>(null);
   const [simScore, setSimScore] = useState<{ a: number; b: number }>({ a: 0, b: 0 });
+  const mpUrlRef = useRef<string>(resolveMultiplayerUrl());
+  const [mpStatus, setMpStatus] = useState<MultiplayerStatus | 'local'>(() => (mpUrlRef.current ? 'connecting' : 'local'));
+  const [mpBadge, setMpBadge] = useState<{ online: number; team: 'A' | 'B'; jersey: number; pingMs: number } | null>(null);
   const [matchSeconds, setMatchSeconds] = useState(0);
   const [webglError, setWebglError] = useState(false);
   const [customTemplate, setCustomTemplate] = useState<LoadedPlayerTemplate | null>(null);
@@ -374,8 +389,39 @@ export function Arena3DKampung({
   const isLiveRef = useRef<boolean>(isEffectiveLive);
   const matchSecondsRef = useRef<number>(0);
   const lastReportedSecRef = useRef<number>(-1);
+  const matchEndedRef = useRef<boolean>(session.status === 'finished');
+  const [isMaghribEnded, setIsMaghribEnded] = useState<boolean>(session.status === 'finished');
+  const [maghribDismissed, setMaghribDismissed] = useState<boolean>(false);
+  const scorersRef = useRef<GoalScorerRecord[]>(session.goalScorers ?? []);
+  const [matchScorers, setMatchScorers] = useState<GoalScorerRecord[]>(session.goalScorers ?? []);
+  const onScoreChangeRef = useRef(onScoreChange);
+  const onMatchEndRef = useRef(onMatchEnd);
+  useEffect(() => { onScoreChangeRef.current = onScoreChange; }, [onScoreChange]);
+  useEffect(() => { onMatchEndRef.current = onMatchEnd; }, [onMatchEnd]);
+  useEffect(() => {
+    if (session.status === 'finished') {
+      matchEndedRef.current = true;
+      setIsMaghribEnded(true);
+      if (session.goalScorers && session.goalScorers.length > 0) {
+        scorersRef.current = session.goalScorers;
+        setMatchScorers(session.goalScorers);
+      }
+    } else if (session.status === 'checkin_10m' || session.status === 'open_registration') {
+      matchEndedRef.current = false;
+      matchSecondsRef.current = 0;
+      lastReportedSecRef.current = -1;
+      scorersRef.current = [];
+      setMatchScorers([]);
+      setMatchSeconds(0);
+      setIsMaghribEnded(false);
+      setMaghribDismissed(false);
+      setSimScore({ a: 0, b: 0 });
+    }
+  }, [session.id, session.status]);
   const arenaKind = getArenaKind(session.gameId);
   const canUseManualGamepad =
+    canControl &&
+    !isMaghribEnded &&
     manualMode &&
     isEffectiveLive &&
     (arenaKind === 'football' || arenaKind === 'futsal');
@@ -386,8 +432,8 @@ export function Arena3DKampung({
   });
 
   useEffect(() => {
-    manualInputRef.current.enabled = manualMode;
-  }, [manualMode]);
+    manualInputRef.current.enabled = canControl && !isMaghribEnded && manualMode;
+  }, [canControl, isMaghribEnded, manualMode]);
 
   useEffect(() => {
     manualHudRef.current = manualHud;
@@ -585,10 +631,10 @@ export function Arena3DKampung({
   useEffect(() => {
     const nextA = session.scoreA ?? 0;
     const nextB = session.scoreB ?? 0;
-    if (nextA > prevScoreRef.current.a) {
+    if (!isEffectiveLive && nextA > prevScoreRef.current.a) {
       setGoalBanner({ scoringTeam: 'A', scorerName: session.teamAName, scorerJersey: 0 });
       window.setTimeout(() => setGoalBanner(null), 3200);
-    } else if (nextB > prevScoreRef.current.b) {
+    } else if (!isEffectiveLive && nextB > prevScoreRef.current.b) {
       setGoalBanner({ scoringTeam: 'B', scorerName: session.teamBName, scorerJersey: 0 });
       window.setTimeout(() => setGoalBanner(null), 3200);
     }
@@ -753,6 +799,11 @@ export function Arena3DKampung({
       kind,
       surfaceTheme,
       isStandardQuality: isStandard,
+      adBanner: {
+        mainText: session.adBannerMain ?? '',
+        subText: session.adBannerSub ?? '',
+        logoUrl: session.adBannerLogoUrl ?? '',
+      },
     });
     scene.add(world.group);
 
@@ -770,6 +821,172 @@ export function Arena3DKampung({
       customTemplate,
     });
     scene.add(sim.group);
+
+    let remoteSnap: CoreMatchSnapshot | null = null;
+    let remoteHudExtra: CorePlayerHudExtra | null = null;
+    let remoteOnline = 0;
+    let remoteTeam: 'A' | 'B' = 'A';
+    let remoteJersey = 10;
+    let remotePing = 0;
+    let remoteMyIdx: number | null = null;
+    let prevRemoteLive = isLiveRef.current;
+
+    const mpUrl = mpUrlRef.current;
+    const mpClient = mpUrl
+      ? createMultiplayerClient({
+          url: mpUrl,
+          roomCode: session.roomCode || session.id || 'SM1',
+          ticketCode: myTicketCode,
+          preferredTeam: myTicketCode
+            ? approvedTickets.find((t) => t.ticketCode === myTicketCode)?.preferredTeam
+            : undefined,
+          maxSlots: session.maxSlots,
+          approvedTickets: approvedTickets.map((t) => ({
+            ticketCode: t.ticketCode,
+            playerName: t.playerName,
+            jerseyNumber: t.jerseyNumber,
+            preferredTeam: t.preferredTeam,
+            preferredRole: t.preferredRole,
+            preferredSlot: t.preferredSlot,
+          })),
+          halfW,
+          halfD,
+          goalHalfW: world.goalHalfW,
+          goalHeight: world.goalHeight,
+          kind,
+          surfaceTheme,
+          isLive: isLiveRef.current,
+          onStatus: (st) => setMpStatus(st),
+          onWelcome: (w) => {
+            remoteMyIdx = w.assignedPlayerIndex;
+            remoteTeam = w.assignedTeam;
+            remoteJersey = w.jerseyNumber;
+            remoteOnline = w.playersOnline;
+            remoteSnap = w.snapshot;
+            sim.povDirX = w.assignedTeam === 'B' ? -1 : 1;
+            setMpBadge({ online: remoteOnline, team: remoteTeam, jersey: remoteJersey, pingMs: remotePing });
+            if (Array.isArray(w.scorers)) {
+              scorersRef.current = w.scorers.map((s) => ({ ...s }));
+              setMatchScorers(scorersRef.current.map((s) => ({ ...s })));
+            }
+            setSimScore({ a: w.snapshot.scoreA, b: w.snapshot.scoreB });
+          },
+          onSnapshot: (snap, hudExtra, online, _live, snapScorers) => {
+            remoteSnap = snap;
+            remoteHudExtra = hudExtra;
+            remoteOnline = online;
+            matchSecondsRef.current = snap.matchTimeSec;
+            const whole = Math.floor(snap.matchTimeSec);
+            if (whole !== lastReportedSecRef.current) {
+              lastReportedSecRef.current = whole;
+              setMatchSeconds(whole);
+            }
+            if (snap.matchEnded && !matchEndedRef.current) {
+              if (Array.isArray(snapScorers)) {
+                scorersRef.current = snapScorers.map((s) => ({ ...s }));
+                setMatchScorers(scorersRef.current.map((s) => ({ ...s })));
+              }
+              matchEndedRef.current = true;
+              setMatchSeconds(MATCH_DURATION_SECONDS);
+              setIsMaghribEnded(true);
+              setMaghribDismissed(false);
+              audioRef.current?.playWhistle();
+              window.setTimeout(() => audioRef.current?.playWhistle(), 320);
+              onMatchEndRef.current?.(snap.scoreA, snap.scoreB, scorersRef.current.map((s) => ({ ...s })));
+            }
+          },
+          onEvents: (evt) => {
+            lastBallSpeed = evt.ballSpeed;
+            if (evt.shoutRequests.length > 0) {
+              for (const req of evt.shoutRequests) renderCoreShout(sim, req);
+            }
+            for (const dp of evt.sprintDust) spawnDustPuff(dp.x, dp.z, 0.95);
+            if (evt.xpPopups.length > 0) {
+              for (const xp of evt.xpPopups) {
+                const id = xpIdCounterRef.current++;
+                setXpPopups((prev) => [...prev.slice(-2), { id, ...xp }]);
+                window.setTimeout(() => {
+                  setXpPopups((prev) => prev.filter((item) => item.id !== id));
+                }, 1450);
+              }
+            }
+            if (evt.kicked) {
+              const teamColor = sim.lastTouchTeam === 'A' ? 0xff9f2e : 0x38bdf8;
+              spawnDustPuff(evt.kickX, evt.kickZ, evt.isPowerShot ? 1.8 : 1.25);
+              spawnShockwave(evt.kickX, evt.kickY, evt.kickZ, evt.kickDirX, evt.kickDirZ, teamColor, evt.isPowerShot);
+              if (evt.isPowerShot) {
+                hitStopTimer = evt.triggerHitStop;
+                shakeTimer = 0.28;
+                shakeIntensity = 0.26;
+              }
+              audioRef.current?.playKick(evt.isPowerShot);
+            }
+            if (evt.hitPost) audioRef.current?.playPostClang();
+            if (evt.shout) audioRef.current?.speakShout(evt.shout.text, evt.shout.category, evt.shout.speakerSeed);
+            if (evt.whistle) {
+              trailFilled = 0;
+              audioRef.current?.playWhistle();
+            }
+            if (evt.goal) {
+              const netHandle = evt.goal.scoringTeam === 'A' ? world.netRight : world.netLeft;
+              netHandle?.triggerRipple(1.55);
+              spawnConfetti(sim.ballX, 1.6, sim.ballZ);
+              shakeTimer = 0.42;
+              shakeIntensity = 0.34;
+              audioRef.current?.playGoalCheer();
+              setSimScore({ a: evt.scoreA, b: evt.scoreB });
+              const g = evt.goal;
+              let snapshot: GoalScorerRecord[];
+              if (Array.isArray(evt.scorers)) {
+                scorersRef.current = evt.scorers.map((s) => ({ ...s }));
+                snapshot = scorersRef.current.map((s) => ({ ...s }));
+              } else {
+                const existing = scorersRef.current.find(
+                (s) => s.team === g.scoringTeam && s.name === g.scorerName && s.jerseyNumber === g.scorerJersey,
+              );
+              if (existing) {
+                existing.goals += 1;
+                if (g.isOwnGoal) existing.ownGoals = (existing.ownGoals ?? 0) + 1;
+              } else {
+                scorersRef.current.push({
+                  team: g.scoringTeam,
+                  name: g.scorerName,
+                  jerseyNumber: g.scorerJersey,
+                  goals: 1,
+                  ownGoals: g.isOwnGoal ? 1 : undefined,
+                });
+              }
+              snapshot = scorersRef.current.map((s) => ({ ...s }));
+              }
+              setMatchScorers(snapshot);
+              prevScoreRef.current = { a: evt.scoreA, b: evt.scoreB };
+              onScoreChangeRef.current?.(evt.scoreA, evt.scoreB, snapshot);
+              setGoalBanner(g);
+              window.setTimeout(() => {
+                setGoalBanner((curr) => (curr && curr.scorerName === g.scorerName ? null : curr));
+              }, 3300);
+            }
+            if (evt.restartEvent) {
+              const r = evt.restartEvent;
+              if (r.kind === 'free-kick') window.setTimeout(() => audioRef.current?.playWhistle(), 190);
+              setRestartBanner(r);
+              window.setTimeout(() => {
+                setRestartBanner((curr) =>
+                  curr && curr.kind === r.kind && curr.team === r.team && curr.spotX === r.spotX ? null : curr,
+                );
+              }, r.kind === 'free-kick' ? 2950 : 2350);
+            }
+          },
+          onRoster: (_meta, online) => {
+            remoteOnline = online;
+            setMpBadge({ online: remoteOnline, team: remoteTeam, jersey: remoteJersey, pingMs: remotePing });
+          },
+          onPing: (ms) => {
+            remotePing = ms;
+            setMpBadge({ online: remoteOnline, team: remoteTeam, jersey: remoteJersey, pingMs: remotePing });
+          },
+        })
+      : null;
 
     let composer: EffectComposer | null = null;
     let bloomPass: UnrealBloomPass | null = null;
@@ -1025,20 +1242,78 @@ export function Arena3DKampung({
       lastTime = now;
       elapsed += dt;
 
-      if (isLiveRef.current) {
-        matchSecondsRef.current += dt;
-        const wholeSec = Math.floor(matchSecondsRef.current);
-        if (wholeSec !== lastReportedSecRef.current) {
-          lastReportedSecRef.current = wholeSec;
-          setMatchSeconds(wholeSec);
+      if (mpClient && isLiveRef.current !== prevRemoteLive) { prevRemoteLive = isLiveRef.current; mpClient.sendSetLive(isLiveRef.current); }
+      if (!mpClient && isLiveRef.current && !matchEndedRef.current) {
+          matchSecondsRef.current += dt;
+          if (matchSecondsRef.current >= MATCH_DURATION_SECONDS) {
+            matchSecondsRef.current = MATCH_DURATION_SECONDS;
+            matchEndedRef.current = true;
+            setMatchSeconds(MATCH_DURATION_SECONDS);
+            setIsMaghribEnded(true);
+            setMaghribDismissed(false);
+            audioRef.current?.playWhistle();
+            window.setTimeout(() => audioRef.current?.playWhistle(), 320);
+            onMatchEndRef.current?.(
+              sim.simScoreA,
+              sim.simScoreB,
+              scorersRef.current.map((s) => ({ ...s })),
+            );
+          } else {
+            const wholeSec = Math.floor(matchSecondsRef.current);
+            if (wholeSec !== lastReportedSecRef.current) {
+              lastReportedSecRef.current = wholeSec;
+              setMatchSeconds(wholeSec);
+            }
+          }
         }
-      }
 
-      if (hitStopTimer > 0) {
-        hitStopTimer = Math.max(0, hitStopTimer - dt);
-      } else {
+        if (hitStopTimer > 0) {
+          hitStopTimer = Math.max(0, hitStopTimer - dt);
+        } else if (!matchEndedRef.current) {
         tmpPrevBall.set(sim.ballX, sim.ballY, sim.ballZ);
-        const step = stepArenaSimulation(sim, dt, isLiveRef.current, manualInputRef.current);
+        let step;
+        if (mpClient) {
+          mpClient.sendInput(manualInputRef.current, now);
+          if (remoteSnap) {
+            applyRemoteSnapshotFrame(sim, remoteSnap, dt, remoteMyIdx, remoteHudExtra);
+            const cp = sim.controlledPlayer;
+            if (cp && now - lastHudSync > 65) {
+              lastHudSync = now;
+              const fx = manualInputRef.current.camFwdX;
+              const fz = manualInputRef.current.camFwdZ;
+              const fl = Math.hypot(fx, fz) || 1;
+              const bdx = sim.ballX - cp.x;
+              const bdz = sim.ballZ - cp.z;
+              const bDist = Math.hypot(bdx, bdz);
+              const dotFwd = bDist > 0.01 ? (bdx * (fx / fl) + bdz * (fz / fl)) / bDist : 1;
+              const dotRight = bDist > 0.01 ? (bdx * -(fz / fl) + bdz * (fx / fl)) / bDist : 0;
+              setManualHud({
+                playerName: cp.name,
+                jerseyNumber: cp.jerseyNumber,
+                stamina: cp.stamina,
+                jurus: remoteHudExtra?.j ?? sim.jurusMeter,
+                hasBall: remoteHudExtra?.hb ?? false,
+                teamHasBall: remoteHudExtra?.thb ?? false,
+                shootCharge: manualInputRef.current.shootCharging ? manualInputRef.current.shootChargePower : 0,
+                isSliding: cp.slideTimer > 0,
+                isHolding: manualInputRef.current.hold,
+                requestPassActive: (remoteHudExtra?.rp ?? 0) > 0,
+                ballRelAngleDeg: (Math.atan2(dotRight, dotFwd) * 180) / Math.PI,
+                ballDistM: bDist,
+                isFirstPerson: sim.isFirstPerson,
+              });
+            }
+          }
+          step = {
+            kicked: false, isPowerShot: false, hitPost: false,
+            kickX: 0, kickY: 0, kickZ: 0, kickDirX: 1, kickDirZ: 0,
+            ballSpeed: lastBallSpeed, triggerHitStop: 0, sprintDust: [],
+            goal: null, restartEvent: null, whistle: false, shout: null,
+            shoutRequests: [], hud: null, xpPopups: [],
+          };
+        } else {
+          step = stepArenaSimulation(sim, dt, isLiveRef.current, manualInputRef.current);
+        }
         lastBallSpeed = step.ballSpeed;
 
         // Sinkronisasi HUD manual (~15 Hz agar React tetap enteng & 60 FPS)
@@ -1112,6 +1387,31 @@ export function Arena3DKampung({
           shakeIntensity = 0.34;
           audioRef.current?.playGoalCheer();
           setSimScore({ a: sim.simScoreA, b: sim.simScoreB });
+          const g = step.goal;
+          if (g && isLiveRef.current) {
+            const existing = scorersRef.current.find(
+              (s) =>
+                s.team === g.scoringTeam &&
+                s.name === g.scorerName &&
+                s.jerseyNumber === g.scorerJersey,
+            );
+            if (existing) {
+              existing.goals += 1;
+              if (g.isOwnGoal) existing.ownGoals = (existing.ownGoals ?? 0) + 1;
+            } else {
+              scorersRef.current.push({
+                team: g.scoringTeam,
+                name: g.scorerName,
+                jerseyNumber: g.scorerJersey,
+                goals: 1,
+                ownGoals: g.isOwnGoal ? 1 : undefined,
+              });
+            }
+            const snapshot = scorersRef.current.map((s) => ({ ...s }));
+            setMatchScorers(snapshot);
+            prevScoreRef.current = { a: sim.simScoreA, b: sim.simScoreB };
+            onScoreChangeRef.current?.(sim.simScoreA, sim.simScoreB, snapshot);
+          }
           setGoalBanner(step.goal);
           window.setTimeout(() => {
             setGoalBanner((curr) =>
@@ -1121,6 +1421,9 @@ export function Arena3DKampung({
         }
         if (step.restartEvent) {
           const evt = step.restartEvent;
+          if (evt.kind === 'free-kick') {
+            window.setTimeout(() => audioRef.current?.playWhistle(), 190);
+          }
           setRestartBanner(evt);
           window.setTimeout(() => {
             setRestartBanner((curr) =>
@@ -1128,7 +1431,7 @@ export function Arena3DKampung({
                 ? null
                 : curr,
             );
-          }, 2350);
+          }, evt.kind === 'free-kick' ? 2950 : 2350);
         }
 
         const isCelebrating = sim.celebrationTimer > 0;
@@ -1406,6 +1709,7 @@ export function Arena3DKampung({
       });
       geos.forEach((g) => g.dispose());
       mats.forEach((m) => m.dispose());
+      mpClient?.dispose();
       sim.dispose();
       trailTex.dispose();
       shockwaveTex.dispose();
@@ -1414,14 +1718,14 @@ export function Arena3DKampung({
       skyTex.dispose();
       renderer.dispose();
     };
-  }, [session.gameId, session.maxSlots, quality, surfaceTheme, myTicketCode, approvedKey, customTemplate]);
+  }, [session.gameId, session.maxSlots, quality, surfaceTheme, myTicketCode, approvedKey, customTemplate, session.adBannerMain, session.adBannerSub, session.adBannerLogoUrl]);
 
   const activeCameraMeta =
     CAMERA_OPTIONS.find((c) => c.id === cameraPreset) ?? CAMERA_OPTIONS[0];
 
-  const showSimScore = !isLive && previewLive;
-  const displayScoreA = showSimScore ? simScore.a : session.scoreA ?? 0;
-  const displayScoreB = showSimScore ? simScore.b : session.scoreB ?? 0;
+  const showSimScore = previewLive || (isLive && session.status !== 'finished');
+  const displayScoreA = showSimScore ? simScore.a : Math.max(simScore.a, session.scoreA ?? 0);
+  const displayScoreB = showSimScore ? simScore.b : Math.max(simScore.b, session.scoreB ?? 0);
   const isTanahMerah = surfaceTheme === 'tanah-merah';
 
   if (webglError) {
@@ -1438,6 +1742,27 @@ export function Arena3DKampung({
       </div>
     );
   }
+
+  const handleBackToLobby = () => {
+    try {
+      if (typeof document !== 'undefined' && document.fullscreenElement && document.exitFullscreen) {
+        void document.exitFullscreen().catch(() => undefined);
+      }
+    } catch {
+      // Abaikan jika browser tidak mendukung exitFullscreen
+    }
+    try {
+      (screen.orientation as { unlock?: () => void } | undefined)?.unlock?.();
+    } catch {
+      // Abaikan jika orientation unlock tidak didukung
+    }
+    try {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      window.scrollTo(0, 0);
+    }
+    onSwitch2D();
+  };
 
   return (
     <section
@@ -1609,19 +1934,25 @@ export function Arena3DKampung({
           )}
 
           {(arenaKind === 'football' || arenaKind === 'futsal') && (
-            <button
-              type="button"
-              onClick={() => setManualMode((prev) => !prev)}
-              title="Beralih antara Kontrol Manual (Gamepad) dan Tonton Auto AI"
-              className={`inline-flex min-h-[32px] items-center gap-1 rounded-xl border px-2 text-[10.5px] font-bold transition ${
-                manualMode
-                  ? 'border-amber-400/60 bg-amber-500/15 text-amber-300'
-                  : 'border-slate-700 bg-[#0b0f17] text-slate-400 hover:text-white'
-              }`}
-            >
-              <Gamepad2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{manualMode ? 'Manual' : 'Auto AI'}</span>
-            </button>
+            canControl ? (
+              <button
+                type="button"
+                onClick={() => setManualMode((prev) => !prev)}
+                title="Beralih antara Kontrol Manual (Gamepad) dan Tonton Auto AI"
+                className={`inline-flex min-h-[32px] items-center gap-1 rounded-xl border px-2 text-[11px] font-bold transition ${
+                  manualMode
+                    ? 'border-amber-400/60 bg-amber-500/15 text-amber-300'
+                    : 'border-slate-700 bg-[#0b0f17] text-slate-400 hover:text-white'
+                }`}
+              >
+                <Gamepad2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{manualMode ? 'Manual' : 'Auto AI'}</span>
+              </button>
+            ) : (
+              <span className="inline-flex min-h-[32px] items-center rounded-xl border border-slate-700/80 bg-[#0b0f17]/90 px-2.5 text-[10px] font-bold text-slate-300">
+                Mode Penonton
+              </span>
+            )
           )}
 
           <button
@@ -1872,6 +2203,26 @@ export function Arena3DKampung({
           className="h-full w-full overflow-hidden"
           style={{ maxWidth: '100%', maxHeight: '100%' }}
         />
+      {mpStatus !== 'local' && (
+        <div className="pointer-events-none absolute left-3 top-14 z-30 flex items-center gap-1.5 rounded-full border border-white/20 bg-slate-950/75 px-2.5 py-1 text-[10px] font-bold tracking-wide text-white backdrop-blur">
+          <span
+            className={`h-2 w-2 rounded-full ${
+              mpStatus === 'online'
+                ? 'bg-emerald-400'
+                : mpStatus === 'error'
+                  ? 'bg-rose-400'
+                  : 'animate-pulse bg-amber-400'
+            }`}
+          />
+          {mpStatus === 'online' && mpBadge
+            ? `MP ${mpBadge.online}P • Tim ${mpBadge.team} #${mpBadge.jersey} • ${mpBadge.pingMs}ms`
+            : mpStatus === 'connecting'
+              ? 'MP Menghubungkan...'
+              : mpStatus === 'reconnecting'
+                ? 'MP Menyambung ulang...'
+                : 'MP Terputus'}
+        </div>
+      )}
 
         {/* Scoreboard Siaran TV Ringkas di Tengah Atas */}
         <div
@@ -1926,7 +2277,7 @@ export function Arena3DKampung({
             <span className="h-2 w-px bg-white/20" />
             <span className="inline-flex items-center gap-1 font-mono text-white">
               <Clock className="h-2.5 w-2.5 text-slate-400" />
-              {isEffectiveLive ? formatMatchClock(matchSeconds) : 'PEMANASAN'}
+              {isMaghribEnded || session.status === 'finished' ? 'MAGHRIB' : isEffectiveLive ? formatMatchClock(matchSeconds) + ' / 05:00' : 'PEMANASAN'}
             </span>
           </div>
         </div>
@@ -1952,26 +2303,122 @@ export function Arena3DKampung({
         {!goalBanner && restartBanner && (
           <div className="pointer-events-none absolute inset-x-0 top-[4.2rem] z-30 flex justify-center px-3 sm:top-[5.1rem]">
             <div
-              className={`rounded-2xl border-2 px-4 py-1.5 text-center shadow-2xl backdrop-blur-md sm:px-5 ${
-                restartBanner.kind === 'corner'
-                  ? 'border-amber-300 bg-amber-500/90 text-slate-950'
-                  : restartBanner.kind === 'goal-kick'
-                    ? 'border-emerald-300 bg-emerald-600/90 text-white'
-                    : 'border-sky-300 bg-sky-600/90 text-white'
+              className={`rounded-2xl border-2 px-4 py-1.5 text-center shadow-2xl backdrop-blur-md ${
+                restartBanner.kind === 'free-kick'
+                  ? 'border-rose-300 bg-rose-600/95 text-white'
+                  : restartBanner.kind === 'corner'
+                    ? 'border-amber-300 bg-amber-500/90 text-slate-950'
+                    : restartBanner.kind === 'goal-kick'
+                      ? 'border-emerald-300 bg-emerald-600/90 text-white'
+                      : 'border-sky-300 bg-sky-600/90 text-white'
               }`}
             >
               <p className="text-sm font-black uppercase tracking-wider drop-shadow sm:text-lg">
-                {restartBanner.kind === 'corner'
-                  ? 'TENDANGAN SUDUT!'
-                  : restartBanner.kind === 'goal-kick'
-                    ? 'TENDANGAN GAWANG!'
-                    : 'OUT!'}
+                {restartBanner.kind === 'free-kick'
+                  ? 'PELANGGARAN! TENDANGAN BEBAS'
+                  : restartBanner.kind === 'corner'
+                    ? 'TENDANGAN SUDUT!'
+                    : restartBanner.kind === 'goal-kick'
+                      ? 'TENDANGAN GAWANG!'
+                      : 'OUT!'}
               </p>
               <p className="text-[10px] font-extrabold opacity-95 sm:text-[11px]">
-                {restartBanner.kind === 'throw-in' ? 'Lemparan ke Dalam · ' : ''}
+                {restartBanner.kind === 'free-kick' && restartBanner.reason
+                  ? `${restartBanner.reason}${restartBanner.offenderName ? ` (${restartBanner.offenderName})` : ''} · `
+                  : restartBanner.kind === 'throw-in'
+                    ? 'Lemparan ke Dalam · '
+                    : ''}
                 {restartBanner.team === 'A' ? session.teamAName : session.teamBName}
                 {restartBanner.isManualTaker ? ' · Tekan Umpan/Tendang!' : ''}
               </p>
+            </div>
+          </div>
+        )}
+
+        {/* Layar Penuh MAGHRIB (Akhir Laga 5 Menit) + Pencetak Gol */}
+        {(isMaghribEnded || session.status === 'finished') && !maghribDismissed && (
+          <div className="absolute inset-0 z-[75] flex items-center justify-center overflow-y-auto bg-gradient-to-b from-[#2c122e]/88 via-[#0b0f17]/90 to-[#0b0f17]/95 p-4 backdrop-blur-sm">
+            <div className="my-auto max-h-[92vh] w-full max-w-md overflow-y-auto rounded-3xl border border-amber-400/50 bg-[#131a26]/95 p-5 text-center shadow-2xl">
+              <p className="text-[11px] font-black uppercase tracking-[0.28em] text-amber-300">
+                Waktu Main 05:00 Selesai
+              </p>
+              <h3 className="mt-1 text-3xl font-black tracking-widest text-white sm:text-4xl">
+                MAGHRIB
+              </h3>
+              <p className="mt-1 text-xs text-slate-300">
+                Waktunya pulang &amp; sholat Maghrib. Terima kasih sudah bermain fair play!
+              </p>
+              <div className="mt-4 flex items-center justify-center gap-3 rounded-2xl border border-slate-700 bg-[#0b0f17] px-4 py-3">
+                <span className="max-w-[110px] truncate text-xs font-extrabold text-orange-300">
+                  {session.teamAName}
+                </span>
+                <span className="font-mono text-2xl font-black text-white">
+                  {displayScoreA} - {displayScoreB}
+                </span>
+                <span className="max-w-[110px] truncate text-xs font-extrabold text-sky-300">
+                  {session.teamBName}
+                </span>
+              </div>
+              <div className="mt-3 rounded-2xl border border-slate-800 bg-[#0b0f17]/80 p-3 text-left">
+                <p className="text-[10px] font-black uppercase tracking-wider text-emerald-300">
+                  Pencetak Gol &amp; Jumlah Gol
+                </p>
+                {matchScorers.length === 0 ? (
+                  <p className="mt-1.5 text-xs text-slate-400">
+                    Belum ada gol tercipta pada pertandingan ini.
+                  </p>
+                ) : (
+                  <ul className="mt-2 max-h-36 space-y-1.5 overflow-y-auto pr-1 text-xs">
+                    {matchScorers.map((sc) => (
+                      <li
+                        key={`${sc.team}-${sc.name}-${sc.jerseyNumber}`}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-slate-900/90 px-2.5 py-1.5"
+                      >
+                        <span className="truncate font-bold text-slate-100">
+                          <span
+                            className={`mr-1.5 inline-block h-2 w-2 rounded-full ${
+                              sc.team === 'A' ? 'bg-orange-400' : 'bg-sky-400'
+                            }`}
+                          />
+                          {sc.name} {sc.jerseyNumber > 0 ? `#${sc.jerseyNumber}` : ''}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-black text-amber-300">
+                          {sc.goals} Gol
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={handleBackToLobby}
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-orange-500 px-4 py-2.5 text-sm font-black text-white shadow-lg shadow-orange-950/40 transition hover:bg-orange-400 active:scale-[0.98]"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="h-4 w-4 shrink-0"
+                    aria-hidden="true"
+                  >
+                    <path d="M19 12H5" />
+                    <path d="m12 19-7-7 7-7" />
+                  </svg>
+                  <span>Kembali ke Lobi</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMaghribDismissed(true)}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-600 bg-[#0b0f17] px-4 py-2.5 text-xs font-bold text-slate-200 transition hover:border-amber-400/70 hover:text-amber-200"
+                >
+                  Lihat Lapangan
+                </button>
+              </div>
             </div>
           </div>
         )}

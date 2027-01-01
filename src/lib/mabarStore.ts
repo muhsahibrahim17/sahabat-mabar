@@ -1,14 +1,12 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { GAMES_CATALOG, createDemoSession } from '../data/games';
-import type {
-  GameId,
+import type { GameId,
   GameItem,
   LobbyChatMessage,
   MabarSession,
   ParticipantTicket,
   SessionStatus,
-  TicketStatus,
-} from '../types/mabar';
+  TicketStatus, GoalScorerRecord } from '../types/mabar';
 import { getAdminAuthSnapshot, subscribeAdminAuth } from './adminAuth';
 import {
   ensureAnonymousSession,
@@ -58,6 +56,10 @@ interface SessionRow {
   score_a: number | null;
   score_b: number | null;
   referee_note: string | null;
+  goal_scorers?: unknown;
+  ad_banner_main?: string | null;
+  ad_banner_sub?: string | null;
+  ad_banner_logo_url?: string | null;
   updated_at: string | null;
 }
 
@@ -71,6 +73,7 @@ interface TicketRow {
   jersey_number: number;
   preferred_team: string;
   preferred_role: string;
+  preferred_slot?: number | null;
   base_price: number;
   unique_code: number;
   total_amount: number;
@@ -91,6 +94,7 @@ interface PublicLineupRow {
   status: string;
   created_at: string;
   checked_in_at: string | null;
+  preferred_slot?: number | null;
 }
 
 interface ChatRow {
@@ -153,7 +157,7 @@ function mapSessionRow(row: SessionRow): MabarSession {
     scheduledLabel: row.scheduled_label ?? '',
     kickoffAt: row.kickoff_at ?? '',
     basePrice: Math.max(0, Number(row.base_price) || 0),
-    maxSlots: Math.max(2, Number(row.max_slots) || 14),
+    maxSlots: Math.max(2, Number(row.max_slots) || 12),
     paidSlots: Math.max(0, Number(row.paid_slots) || 0),
     teamAName: row.team_a_name || 'Tim A',
     teamBName: row.team_b_name || 'Tim B',
@@ -161,8 +165,48 @@ function mapSessionRow(row: SessionRow): MabarSession {
     scoreA: row.score_a ?? 0,
     scoreB: row.score_b ?? 0,
     refereeNote: row.referee_note ?? undefined,
+    goalScorers: parseGoalScorers(row.goal_scorers),
+    adBannerMain: row.ad_banner_main ?? undefined,
+    adBannerSub: row.ad_banner_sub ?? undefined,
+    adBannerLogoUrl: row.ad_banner_logo_url ?? undefined,
     updatedAt: row.updated_at ?? undefined,
   };
+}
+
+export interface SlotOccupancy {
+  preferredTeam: 'A' | 'B';
+  preferredSlot: number;
+  preferredRole: 'inti' | 'kiper';
+  status: 'approved' | 'pending_acc';
+  playerLabel: string;
+  jerseyNumber: number | null;
+}
+
+function normalizeSlot(value: unknown): number | undefined {
+  if (value === null || value === undefined || value === '') return undefined;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0 || n > 6) return undefined;
+  return n;
+}
+
+function parseGoalScorers(raw: unknown): GoalScorerRecord[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item): GoalScorerRecord | null => {
+      if (!item || typeof item !== 'object') return null;
+      const r = item as Record<string, unknown>;
+      const name = typeof r.name === 'string' ? r.name.trim() : '';
+      const goals = Math.max(0, Math.floor(Number(r.goals) || 0));
+      if (!name || goals <= 0) return null;
+      return {
+        team: r.team === 'B' ? 'B' : 'A',
+        name,
+        jerseyNumber: Math.max(0, Math.floor(Number(r.jerseyNumber) || 0)),
+        goals,
+        ownGoals: r.ownGoals ? Math.max(0, Math.floor(Number(r.ownGoals) || 0)) : undefined,
+      };
+    })
+    .filter((x): x is GoalScorerRecord => x !== null);
 }
 
 function mapTicketRow(row: TicketRow): ParticipantTicket {
@@ -170,10 +214,7 @@ function mapTicketRow(row: TicketRow): ParticipantTicket {
     row.status === 'approved' || row.status === 'rejected'
       ? row.status
       : 'pending_acc';
-  const preferredRole: 'inti' | 'kiper' | 'cadangan' =
-    row.preferred_role === 'kiper' || row.preferred_role === 'cadangan'
-      ? row.preferred_role
-      : 'inti';
+  const preferredRole: 'inti' | 'kiper' = row.preferred_role === 'kiper' ? 'kiper' : 'inti';
 
   return {
     ticketCode: row.ticket_code,
@@ -184,6 +225,7 @@ function mapTicketRow(row: TicketRow): ParticipantTicket {
     jerseyNumber: clampJersey(Number(row.jersey_number)),
     preferredTeam: row.preferred_team === 'B' ? 'B' : 'A',
     preferredRole,
+    preferredSlot: normalizeSlot(row.preferred_slot),
     basePrice: Math.max(0, Number(row.base_price) || 0),
     uniqueCode: Math.max(0, Number(row.unique_code) || 0),
     totalAmount: Math.max(0, Number(row.total_amount) || 0),
@@ -195,10 +237,7 @@ function mapTicketRow(row: TicketRow): ParticipantTicket {
 }
 
 function mapLineupRow(row: PublicLineupRow): ParticipantTicket {
-  const preferredRole: 'inti' | 'kiper' | 'cadangan' =
-    row.preferred_role === 'kiper' || row.preferred_role === 'cadangan'
-      ? row.preferred_role
-      : 'inti';
+  const preferredRole: 'inti' | 'kiper' = row.preferred_role === 'kiper' ? 'kiper' : 'inti';
 
   return {
     ticketCode: row.ticket_code,
@@ -209,6 +248,7 @@ function mapLineupRow(row: PublicLineupRow): ParticipantTicket {
     jerseyNumber: clampJersey(Number(row.jersey_number)),
     preferredTeam: row.preferred_team === 'B' ? 'B' : 'A',
     preferredRole,
+    preferredSlot: normalizeSlot(row.preferred_slot),
     basePrice: 0,
     uniqueCode: 0,
     totalAmount: 0,
@@ -599,9 +639,9 @@ export function getGameById(gameId: GameId): GameItem {
 export function getDefaultMaxSlots(gameId: GameId): number {
   switch (gameId) {
     case 'sepak-bola':
-      return 24;
+      return 12;
     case 'mini-soccer':
-      return 16;
+      return 12;
     case 'futsal':
       return 12;
     case 'voli':
@@ -614,7 +654,7 @@ export function getDefaultMaxSlots(gameId: GameId): number {
     case 'monopoli':
       return 6;
     case 'ngaji':
-      return 20;
+      return 12;
   }
 }
 
@@ -651,7 +691,7 @@ function createSeedTickets(session: MabarSession): ParticipantTicket[] {
     wa: string;
     num: number;
     team: 'A' | 'B';
-    role: 'inti' | 'kiper' | 'cadangan';
+    role: 'inti' | 'kiper';
     uniq: number;
     status: TicketStatus;
     minsAgo: number;
@@ -709,7 +749,7 @@ function createSeedTickets(session: MabarSession): ParticipantTicket[] {
       wa: '081945009900',
       num: 14,
       team: 'B',
-      role: 'cadangan',
+      role: 'inti',
       uniq: 782,
       status: 'pending_acc',
       minsAgo: 6,
@@ -887,32 +927,46 @@ export function saveSession(nextSession: MabarSession): MabarSession {
     pendingSessionSave = pendingSessionSave
       .catch(() => undefined)
       .then(async () => {
-        const { data, error } = await client
+        const basePayload = {
+          id: normalized.id,
+          game_id: normalized.gameId,
+          title: normalized.title.trim() || 'Sesi Mabar',
+          room_code: normalized.roomCode.trim().toUpperCase(),
+          scheduled_label: normalized.scheduledLabel ?? '',
+          kickoff_at: kickoffIso,
+          base_price: Math.max(0, Math.floor(normalized.basePrice) || 0),
+          max_slots: Math.min(12,
+            Math.max(2, Math.floor(normalized.maxSlots) || 12),
+          ),
+          team_a_name: normalized.teamAName.trim() || 'Tim A',
+          team_b_name: normalized.teamBName.trim() || 'Tim B',
+          status: normalized.status,
+          score_a: normalized.scoreA ?? 0,
+          score_b: normalized.scoreB ?? 0,
+          referee_note: normalized.refereeNote ?? null,
+        };
+        const fullPayload = {
+          ...basePayload,
+          goal_scorers: normalized.goalScorers ?? [],
+          ad_banner_main: normalized.adBannerMain?.trim() || null,
+          ad_banner_sub: normalized.adBannerSub?.trim() || null,
+          ad_banner_logo_url: normalized.adBannerLogoUrl?.trim() || null,
+        };
+        let { data, error } = await client
           .from('sessions')
-          .upsert(
-            {
-              id: normalized.id,
-              game_id: normalized.gameId,
-              title: normalized.title.trim() || 'Sesi Mabar',
-              room_code: normalized.roomCode.trim().toUpperCase(),
-              scheduled_label: normalized.scheduledLabel ?? '',
-              kickoff_at: kickoffIso,
-              base_price: Math.max(0, Math.floor(normalized.basePrice) || 0),
-              max_slots: Math.min(
-                60,
-                Math.max(2, Math.floor(normalized.maxSlots) || 14),
-              ),
-              team_a_name: normalized.teamAName.trim() || 'Tim A',
-              team_b_name: normalized.teamBName.trim() || 'Tim B',
-              status: normalized.status,
-              score_a: normalized.scoreA ?? 0,
-              score_b: normalized.scoreB ?? 0,
-              referee_note: normalized.refereeNote ?? null,
-            },
-            { onConflict: 'id' },
-          )
+          .upsert(fullPayload, { onConflict: 'id' })
           .select('*')
           .maybeSingle();
+
+        if (error && /(goal_scorers|ad_banner_)/i.test(error.message)) {
+          const retry = await client
+            .from('sessions')
+            .upsert(basePayload, { onConflict: 'id' })
+            .select('*')
+            .maybeSingle();
+          data = retry.data;
+          error = retry.error;
+        }
 
         if (error) {
           emitStoreError(`Gagal menyimpan sesi ke Supabase: ${error.message}`);
@@ -957,7 +1011,7 @@ export function startTenMinuteTimerNow(): MabarSession {
     roomCode: saved.roomCode,
     senderName: 'Sistem',
     senderRole: 'system',
-    text: 'Timer Check-In 10 menit dimulai! Segera klik Siap Main sebelum Auto-Play.',
+    text: 'Timer 10 menit dimulai! Check-In ditutup otomatis pada sisa 04:00 (slot telat diisi Bot AI).',
   });
   return saved;
 }
@@ -1032,7 +1086,8 @@ export function upsertMyTicket(ticket: ParticipantTicket) {
           whatsapp: nextTicket.whatsapp.trim(),
           jersey_number: normalizedJersey,
           preferred_team: nextTicket.preferredTeam === 'B' ? 'B' : 'A',
-          preferred_role: nextTicket.preferredRole,
+          preferred_role: nextTicket.preferredSlot === 0 ? 'kiper' : nextTicket.preferredSlot !== undefined ? 'inti' : nextTicket.preferredRole,
+          preferred_slot: normalizeSlot(nextTicket.preferredSlot) ?? null,
           base_price: Math.max(0, Math.floor(nextTicket.basePrice) || 0),
           unique_code: Math.min(
             999,
@@ -1218,7 +1273,8 @@ export function updateTicketPreferences(
   ticketCode: string,
   updates: {
     preferredTeam?: 'A' | 'B';
-    preferredRole?: 'inti' | 'kiper' | 'cadangan';
+    preferredRole?: 'inti' | 'kiper';
+    preferredSlot?: number;
     jerseyNumber?: number;
   },
 ): ParticipantTicket | null {
@@ -1238,7 +1294,8 @@ export function updateTicketPreferences(
       updatedItem = {
         ...item,
         preferredTeam: updates.preferredTeam ?? item.preferredTeam,
-        preferredRole: updates.preferredRole ?? item.preferredRole,
+        preferredRole: updates.preferredSlot !== undefined ? (updates.preferredSlot === 0 ? 'kiper' : 'inti') : (updates.preferredRole ?? item.preferredRole),
+        preferredSlot: updates.preferredSlot !== undefined ? normalizeSlot(updates.preferredSlot) : item.preferredSlot,
         jerseyNumber: clampedJersey ?? item.jerseyNumber,
         updatedAt: nowIso,
       };
@@ -1249,7 +1306,8 @@ export function updateTicketPreferences(
       const merged: ParticipantTicket = updatedItem ?? {
         ...cachedMyTicket,
         preferredTeam: updates.preferredTeam ?? cachedMyTicket.preferredTeam,
-        preferredRole: updates.preferredRole ?? cachedMyTicket.preferredRole,
+        preferredRole: updates.preferredSlot !== undefined ? (updates.preferredSlot === 0 ? 'kiper' : 'inti') : (updates.preferredRole ?? cachedMyTicket.preferredRole),
+        preferredSlot: updates.preferredSlot !== undefined ? normalizeSlot(updates.preferredSlot) : cachedMyTicket.preferredSlot,
         jerseyNumber: clampedJersey ?? cachedMyTicket.jerseyNumber,
         updatedAt: nowIso,
       };
@@ -1259,12 +1317,17 @@ export function updateTicketPreferences(
 
     emitStoreChange();
 
-    const patch: Record<string, string | number> = {};
+    const patch: Record<string, string | number | null> = {};
     if (updates.preferredTeam !== undefined) {
       patch.preferred_team = updates.preferredTeam;
     }
     if (updates.preferredRole !== undefined) {
       patch.preferred_role = updates.preferredRole;
+    }
+    if (updates.preferredSlot !== undefined) {
+      const s = normalizeSlot(updates.preferredSlot);
+      patch.preferred_slot = s ?? null;
+      if (s !== undefined) patch.preferred_role = s === 0 ? 'kiper' : 'inti';
     }
     if (clampedJersey !== undefined) {
       patch.jersey_number = clampedJersey;
@@ -1293,7 +1356,8 @@ export function updateTicketPreferences(
     updatedItem = {
       ...item,
       preferredTeam: updates.preferredTeam ?? item.preferredTeam,
-      preferredRole: updates.preferredRole ?? item.preferredRole,
+      preferredRole: updates.preferredSlot !== undefined ? (updates.preferredSlot === 0 ? 'kiper' : 'inti') : (updates.preferredRole ?? item.preferredRole),
+      preferredSlot: updates.preferredSlot !== undefined ? normalizeSlot(updates.preferredSlot) : item.preferredSlot,
       jerseyNumber: clampedJersey ?? item.jerseyNumber,
       updatedAt: nowIso,
     };
@@ -1463,13 +1527,7 @@ export function addSimulatedTicket(session: MabarSession): ParticipantTicket {
   const randomWaTail = String(Math.floor(10000000 + Math.random() * 89999999));
   const randomJersey = clampJersey(Math.floor(2 + Math.random() * 97));
   const randomTeam: 'A' | 'B' = Math.random() > 0.5 ? 'A' : 'B';
-  const rolePool: Array<'inti' | 'kiper' | 'cadangan'> = [
-    'inti',
-    'inti',
-    'inti',
-    'kiper',
-    'cadangan',
-  ];
+  const rolePool: Array<'inti' | 'kiper'> = ['inti', 'inti', 'inti', 'inti', 'kiper'];
   const randomRole = rolePool[Math.floor(Math.random() * rolePool.length)];
   const uniqueCode = session.basePrice === 0 ? 0 : generateUniqueCode();
 
@@ -1644,4 +1702,61 @@ export function addLobbyMessage(payload: {
   }
   emitStoreChange();
   return newMsg;
+}
+export async function fetchSessionSlotOccupancy(
+  sessionId: string,
+): Promise<SlotOccupancy[]> {
+  if (!sessionId) return [];
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data, error } = await supabase.rpc('get_session_slot_occupancy', {
+        p_session_id: sessionId,
+      });
+      if (!error && Array.isArray(data)) {
+        return data
+          .map((row: Record<string, unknown>): SlotOccupancy | null => {
+            const slot = normalizeSlot(row.preferred_slot);
+            if (slot === undefined) return null;
+            return {
+              preferredTeam: row.preferred_team === 'B' ? 'B' : 'A',
+              preferredSlot: slot,
+              preferredRole: row.preferred_role === 'kiper' ? 'kiper' : 'inti',
+              status:
+                row.occupancy_status === 'approved' ? 'approved' : 'pending_acc',
+              playerLabel:
+                typeof row.player_label === 'string' && row.player_label.trim()
+                  ? row.player_label.trim()
+                  : row.occupancy_status === 'approved'
+                    ? 'Pemain'
+                    : 'Dipesan',
+              jerseyNumber:
+                typeof row.jersey_number === 'number' ? row.jersey_number : null,
+            };
+          })
+          .filter((item): item is SlotOccupancy => item !== null);
+      }
+    } catch {
+      // Fallback ke cache lokal bila RPC gagal
+    }
+  }
+
+  return loadTickets()
+    .filter(
+      (t) =>
+        t.sessionId === sessionId &&
+        (t.status === 'approved' || t.status === 'pending_acc') &&
+        normalizeSlot(t.preferredSlot) !== undefined,
+    )
+    .map((t): SlotOccupancy => ({
+      preferredTeam: t.preferredTeam,
+      preferredSlot: normalizeSlot(t.preferredSlot) ?? 0,
+      preferredRole: t.preferredRole,
+      status: t.status === 'approved' ? 'approved' : 'pending_acc',
+      playerLabel:
+        t.status === 'approved'
+          ? t.playerName.split(/\s+/)[0].slice(0, 16)
+          : 'Dipesan',
+      jerseyNumber: t.status === 'approved' ? t.jerseyNumber : null,
+    }));
 }

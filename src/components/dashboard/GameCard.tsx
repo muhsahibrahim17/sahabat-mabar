@@ -1,11 +1,17 @@
 import { Lock, Users, Play, Timer } from 'lucide-react';
 import type { GameItem, MabarSession } from '../../types/mabar';
 import { GameArtwork, GameCornerIcon } from './GameArtwork';
+import {
+  getCheckinPhase,
+  isCheckinClosedPhase,
+  useLobbyCountdown,
+} from '../../hooks/useLobbyCountdown';
 
 interface GameCardProps {
   game: GameItem;
   session: MabarSession;
   hasApprovedTicket: boolean;
+  hasExistingTicket?: boolean;
   onJoinActive: () => void;
   onEnterLobby: () => void;
   onSelectLocked: (game: GameItem) => void;
@@ -15,14 +21,18 @@ export function GameCard({
   game,
   session,
   hasApprovedTicket,
+  hasExistingTicket = false,
   onJoinActive,
   onEnterLobby,
   onSelectLocked,
 }: GameCardProps) {
   const isPlayable =
     game.id === session.gameId && session.status !== 'unscheduled';
+  const countdown = useLobbyCountdown(isPlayable ? session.kickoffAt : '');
+  const checkinPhase = getCheckinPhase(session.status, countdown);
+  const isRegistrationClosed = isPlayable && isCheckinClosedPhase(checkinPhase);
   const isCheckin = isPlayable && session.status === 'checkin_10m';
-  const isPlaying = isPlayable && session.status === 'playing';
+  const isPlaying = isPlayable && checkinPhase === 'live';
 
   return (
     <div
@@ -63,6 +73,11 @@ export function GameCard({
                 <Play className="h-2.5 w-2.5 fill-current" />
                 LIVE
               </span>
+            ) : isRegistrationClosed && checkinPhase !== 'finished' ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/90 px-2 py-0.5 text-[10px] font-black text-white">
+                <Lock className="h-2.5 w-2.5" />
+                TUTUP
+              </span>
             ) : isCheckin ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-black text-slate-950 shadow">
                 <Timer className="h-2.5 w-2.5" />
@@ -93,19 +108,42 @@ export function GameCard({
               <Users className="h-3.5 w-3.5 shrink-0" />
               {session.paidSlots}/{session.maxSlots} Slot
             </span>
-            <button
-              type="button"
-              onClick={
-                hasApprovedTicket && isPlayable
-                  ? onEnterLobby
-                  : onJoinActive
-              }
-              className="rounded-lg bg-orange-500 px-3 py-1.5 text-[11px] font-extrabold text-white shadow-sm shadow-orange-500/30 transition hover:bg-orange-400"
-            >
-              {hasApprovedTicket && isPlayable
-                ? 'Masuk'
-                : 'Gabung'}
-            </button>
+            {hasApprovedTicket && isPlayable ? (
+              <button
+                type="button"
+                onClick={onEnterLobby}
+                className="rounded-lg bg-orange-500 px-3 py-1.5 text-[11px] font-extrabold text-white transition hover:bg-orange-400"
+              >
+                {checkinPhase === 'live'
+                  ? 'Tonton'
+                  : checkinPhase === 'finished'
+                    ? 'Lihat'
+                    : 'Masuk'}
+              </button>
+            ) : isRegistrationClosed && !hasExistingTicket ? (
+              <button
+                type="button"
+                disabled
+                title={
+                  checkinPhase === 'finished'
+                    ? 'Pertandingan sudah selesai'
+                    : checkinPhase === 'live'
+                      ? 'Pendaftaran ditutup karena laga sedang Live'
+                      : 'Pendaftaran & Check-In ditutup otomatis (sisa <= 04:00)'
+                }
+                className="cursor-not-allowed rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-[11px] font-extrabold text-slate-400"
+              >
+                {checkinPhase === 'finished' ? 'Selesai' : 'Tutup'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onJoinActive}
+                className="rounded-lg bg-orange-500 px-3 py-1.5 text-[11px] font-extrabold text-white transition hover:bg-orange-400"
+              >
+                {hasExistingTicket ? 'Tiket' : 'Gabung'}
+              </button>
+            )}
           </div>
         ) : (
           <div className="mt-3">

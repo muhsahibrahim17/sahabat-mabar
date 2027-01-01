@@ -38,36 +38,35 @@ function buildTeamSlots(
   players: ParticipantTicket[],
   botOffset: number,
 ): RosterSlot[] {
-  const roles: Array<'kiper' | 'inti' | 'cadangan'> = [];
-  if (capacity >= 2) {
-    roles.push('kiper');
-    const intiCount = Math.max(0, capacity - 2);
-    for (let i = 0; i < intiCount; i += 1) roles.push('inti');
-    roles.push('cadangan');
-  } else {
-    for (let i = 0; i < capacity; i += 1) roles.push('inti');
-  }
+  // Slot 0 selalu GK Auto AI; slot 1..capacity adalah kuota outfield user
+  const roles: Array<'kiper' | 'inti'> = ['kiper'];
+  for (let i = 0; i < capacity; i += 1) roles.push('inti');
 
   const assigned: Array<ParticipantTicket | null> = roles.map(() => null);
   for (const player of players) {
-    const exactIdx = roles.findIndex(
-      (role, idx) => role === player.preferredRole && assigned[idx] === null,
-    );
-    if (exactIdx >= 0) {
-      assigned[exactIdx] = player;
+    if (
+      typeof player.preferredSlot === 'number' &&
+      player.preferredSlot >= 1 &&
+      player.preferredSlot < assigned.length &&
+      assigned[player.preferredSlot] === null
+    ) {
+      assigned[player.preferredSlot] = player;
       continue;
     }
-    const openIdx = assigned.findIndex((item) => item === null);
+    const openIdx = assigned.findIndex((item, idx) => idx >= 1 && item === null);
     if (openIdx >= 0) {
       assigned[openIdx] = player;
     }
   }
 
   return roles.map((role, idx) => ({
-    slotNo: idx + 1,
-    roleLabel: role.toUpperCase(),
-    player: assigned[idx],
-    botName: `${BOT_NAMES[(idx + botOffset) % BOT_NAMES.length]} #${idx + 1}`,
+    slotNo: idx,
+    roleLabel: role === 'kiper' ? 'GK AUTO' : 'INTI',
+    player: role === 'kiper' ? null : assigned[idx],
+    botName:
+      role === 'kiper'
+        ? 'GK'
+        : `${BOT_NAMES[(idx + botOffset) % BOT_NAMES.length]} #${idx}`,
   }));
 }
 
@@ -79,8 +78,12 @@ export function LobbySquadList({
 }: LobbySquadListProps) {
   const [mobileTeam, setMobileTeam] = useState<'A' | 'B'>('A');
 
-  const teamACap = Math.ceil(session.maxSlots / 2);
-  const teamBCap = Math.max(1, session.maxSlots - teamACap);
+  const userCap =
+    session.gameId === 'sepak-bola'
+      ? Math.min(12, session.maxSlots)
+      : session.maxSlots;
+  const teamACap = Math.ceil(userCap / 2);
+  const teamBCap = Math.max(1, userCap - teamACap);
 
   const teamAPlayers = approvedTickets.filter((t) => t.preferredTeam === 'A');
   const teamBPlayers = approvedTickets.filter((t) => t.preferredTeam === 'B');
@@ -88,10 +91,10 @@ export function LobbySquadList({
   const slotsA = buildTeamSlots(teamACap, teamAPlayers, 0);
   const slotsB = buildTeamSlots(teamBCap, teamBPlayers, 5);
 
-  const botTotal = Math.max(0, session.maxSlots - approvedTickets.length);
+  const botTotal = Math.max(0, userCap - approvedTickets.length);
   const humanPct = Math.round(
-    (Math.min(approvedTickets.length, session.maxSlots) /
-      Math.max(1, session.maxSlots)) *
+    (Math.min(approvedTickets.length, userCap) /
+      Math.max(1, userCap)) *
       100,
   );
 

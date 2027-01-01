@@ -1,4 +1,9 @@
 import { Bot, UserCheck, ArrowLeftRight, Shield, Users } from 'lucide-react';
+import {
+  getCheckinPhase,
+  isCheckinClosedPhase,
+  useLobbyCountdown,
+} from '../../hooks/useLobbyCountdown';
 import type { MabarSession, ParticipantTicket } from '../../types/mabar';
 
 interface SquadBoardTabProps {
@@ -17,28 +22,24 @@ function buildTeamSlots(
   teamCapacity: number,
   players: ParticipantTicket[],
 ): { slots: SlotItem[]; overflow: ParticipantTicket[] } {
-  const roles: Array<'kiper' | 'inti' | 'cadangan'> = [];
-  if (teamCapacity >= 2) {
-    roles.push('kiper');
-    const intiCount = Math.max(0, teamCapacity - 2);
-    for (let i = 0; i < intiCount; i += 1) roles.push('inti');
-    roles.push('cadangan');
-  } else {
-    for (let i = 0; i < teamCapacity; i += 1) roles.push('inti');
-  }
+  // Slot 0 selalu GK Auto AI; slot 1..teamCapacity adalah kuota outfield user
+  const roles: Array<'kiper' | 'inti'> = ['kiper'];
+  for (let i = 0; i < teamCapacity; i += 1) roles.push('inti');
 
   const assigned: Array<ParticipantTicket | null> = roles.map(() => null);
   const leftover: ParticipantTicket[] = [];
 
   for (const player of players) {
-    const exactIdx = roles.findIndex(
-      (role, idx) => role === player.preferredRole && assigned[idx] === null,
-    );
-    if (exactIdx >= 0) {
-      assigned[exactIdx] = player;
+    if (
+      typeof player.preferredSlot === 'number' &&
+      player.preferredSlot >= 1 &&
+      player.preferredSlot < assigned.length &&
+      assigned[player.preferredSlot] === null
+    ) {
+      assigned[player.preferredSlot] = player;
       continue;
     }
-    const openIdx = assigned.findIndex((slot) => slot === null);
+    const openIdx = assigned.findIndex((slot, idx) => idx >= 1 && slot === null);
     if (openIdx >= 0) {
       assigned[openIdx] = player;
     } else {
@@ -47,9 +48,9 @@ function buildTeamSlots(
   }
 
   const slots: SlotItem[] = roles.map((role, idx) => ({
-    slotNo: idx + 1,
-    roleLabel: role.toUpperCase(),
-    player: assigned[idx],
+    slotNo: idx,
+    roleLabel: role === 'kiper' ? 'GK AUTO' : 'INTI',
+    player: role === 'kiper' ? null : assigned[idx],
   }));
 
   return { slots, overflow: leftover };
@@ -60,16 +61,29 @@ export function SquadBoardTab({
   tickets,
   onToggleTeam,
 }: SquadBoardTabProps) {
+  const countdown = useLobbyCountdown(session.kickoffAt);
+  const checkinPhase = getCheckinPhase(session.status, countdown);
+  const isCheckinClosed = isCheckinClosedPhase(checkinPhase);
   const approved = tickets.filter((t) => t.status === 'approved');
-  const teamACap = Math.ceil(session.maxSlots / 2);
-  const teamBCap = Math.max(1, session.maxSlots - teamACap);
+  const activePlayers = isCheckinClosed
+    ? approved.filter((t) => Boolean(t.checkedInAt))
+    : approved;
+  const latePlayers = isCheckinClosed
+    ? approved.filter((t) => !t.checkedInAt)
+    : [];
+  const userCap =
+    session.gameId === 'sepak-bola'
+      ? Math.min(12, session.maxSlots)
+      : session.maxSlots;
+  const teamACap = Math.ceil(userCap / 2);
+  const teamBCap = Math.max(1, userCap - teamACap);
 
-  const teamAPlayers = approved.filter((t) => t.preferredTeam === 'A');
-  const teamBPlayers = approved.filter((t) => t.preferredTeam === 'B');
+  const teamAPlayers = activePlayers.filter((t) => t.preferredTeam === 'A');
+  const teamBPlayers = activePlayers.filter((t) => t.preferredTeam === 'B');
 
   const boardA = buildTeamSlots(teamACap, teamAPlayers);
   const boardB = buildTeamSlots(teamBCap, teamBPlayers);
-  const botTotal = Math.max(0, session.maxSlots - approved.length);
+  const botTotal = Math.max(0, userCap - activePlayers.length);
 
   const renderTeamColumn = (
     name: string,
@@ -124,6 +138,15 @@ export function SquadBoardTab({
                     <span className="truncate">{slot.player.playerName}</span>
                     <span className="font-mono text-[11px] text-slate-400">
                       #{slot.player.jerseyNumber}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+                        slot.player.checkedInAt
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-amber-500/20 text-amber-300'
+                      }`}
+                    >
+                      {slot.player.checkedInAt ? 'SIAP' : 'BELUM'}
                     </span>
                   </span>
                 ) : (
@@ -190,7 +213,9 @@ export function SquadBoardTab({
               Susunan Skuad &amp; Kesiapan Bot AI
             </h2>
             <p className="text-xs text-slate-400">
-              Pemain yang sudah di-ACC masuk otomatis. Slot kosong diisi Bot AI saat timer 10 menit berakhir.
+              {isCheckinClosed
+                ? `Check-In sudah ditutup (sisa <= 04:00). ${latePlayers.length} pemain telat diganti Bot AI${latePlayers.length > 0 ? ': ' + latePlayers.map((p) => p.playerName + ' (#' + p.jerseyNumber + ')').join(', ') : ''}.`
+                : 'Format 7 vs 7 (1-3-2-1): 12 slot pemain + 2 GK Auto AI. Check-In ditutup otomatis pada sisa 04:00; pemain telat & slot kosong diisi Bot AI.'}
             </p>
           </div>
         </div>

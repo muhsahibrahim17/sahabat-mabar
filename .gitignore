@@ -36,3 +36,4 @@ dist-ssr/
 patch-*.cjs
 supabase/.temp/
 Thumbs.db
+.tmp/

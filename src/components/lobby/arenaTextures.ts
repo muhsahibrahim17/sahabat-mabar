@@ -1343,6 +1343,89 @@ export function createBannerTexture(
   return tex;
 }
 
+export function createAdBannerTexture(params: {
+  mainText: string;
+  subText: string;
+  bgColor: string;
+  accentColor: string;
+  logoUrl?: string;
+}): THREE.CanvasTexture {
+  const { canvas, ctx } = makeCanvas(512, 128);
+  const drawBase = (logoImg?: HTMLImageElement | null) => {
+    if (!ctx) return;
+    ctx.clearRect(0, 0, 512, 128);
+    ctx.fillStyle = params.bgColor || '#131a26';
+    ctx.fillRect(0, 0, 512, 128);
+    ctx.fillStyle = params.accentColor || '#f97316';
+    ctx.fillRect(0, 0, 16, 128);
+    ctx.fillRect(496, 0, 16, 128);
+    ctx.fillRect(0, 110, 512, 18);
+
+    const mainLabel = (params.mainText || 'SPACE IKLAN').trim().slice(0, 28);
+    const subLabel = (params.subText || 'HUBUNGI ADMIN SAHABAT MABAR').trim().slice(0, 42);
+
+    const hasLogo = Boolean(logoImg && logoImg.naturalWidth > 0 && logoImg.naturalHeight > 0);
+    const textCenterX = hasLogo ? 302 : 256;
+    const maxTextW = hasLogo ? 330 : 440;
+
+    if (hasLogo && logoImg) {
+      const boxX = 32;
+      const boxY = 16;
+      const boxW = 92;
+      const boxH = 82;
+      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.fillRect(boxX, boxY, boxW, boxH);
+      const ratio = Math.min(boxW / logoImg.naturalWidth, boxH / logoImg.naturalHeight);
+      const drawW = logoImg.naturalWidth * ratio;
+      const drawH = logoImg.naturalHeight * ratio;
+      ctx.drawImage(
+        logoImg,
+        boxX + (boxW - drawW) * 0.5,
+        boxY + (boxH - drawH) * 0.5,
+        drawW,
+        drawH,
+      );
+    }
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 38px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(mainLabel, textCenterX, 46, maxTextW);
+
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.font = '700 18px system-ui, -apple-system, sans-serif';
+    ctx.fillText(subLabel, textCenterX, 84, maxTextW);
+
+    const rand = mulberry32(Math.max(1, mainLabel.length) * 17);
+    for (let i = 0; i < 36; i += 1) {
+      ctx.fillStyle = 'rgba(148, 104, 56, 0.24)';
+      ctx.beginPath();
+      ctx.arc(rand() * 512, 104 + rand() * 24, 3 + rand() * 10, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+
+  drawBase(null);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+
+  const cleanLogo = (params.logoUrl ?? '').trim();
+  if (cleanLogo && typeof Image !== 'undefined') {
+    const img = new Image();
+    if (/^https?:\/\//i.test(cleanLogo)) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => {
+      drawBase(img);
+      tex.needsUpdate = true;
+    };
+    img.src = cleanLogo;
+  }
+
+  return tex;
+}
+
 export function createContactShadowTexture(): THREE.CanvasTexture {
   const { canvas, ctx } = makeCanvas(128, 128);
   if (ctx) {

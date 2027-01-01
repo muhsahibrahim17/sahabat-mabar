@@ -14,7 +14,7 @@ import {
   Calendar,
 } from 'lucide-react';
 import { GameArtwork } from '../dashboard/GameArtwork';
-import type { LobbyCountdownResult } from '../../hooks/useLobbyCountdown';
+import { TEN_MINUTES_SECONDS, getCheckinPhase, type LobbyCountdownResult } from '../../hooks/useLobbyCountdown';
 import type { MabarSession } from '../../types/mabar';
 
 interface LobbyTimerCardProps {
@@ -23,12 +23,12 @@ interface LobbyTimerCardProps {
   approvedCount: number;
   checkedInCount: number;
   botCount: number;
+  lateNoShowCount?: number;
   isAdmin: boolean;
   onAdminStartTimer: () => void;
   onAdminStartMatch: () => void;
 }
 
-const TEN_MINUTES_SECONDS = 600;
 const RING_RADIUS = 58;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
@@ -38,18 +38,20 @@ export function LobbyTimerCard({
   approvedCount,
   checkedInCount,
   botCount,
+  lateNoShowCount = 0,
   isAdmin,
   onAdminStartTimer,
   onAdminStartMatch,
 }: LobbyTimerCardProps) {
   const [copiedCode, setCopiedCode] = useState(false);
 
+  const checkinPhase = getCheckinPhase(session.status, countdown);
   const isCheckinWaiting =
     session.status === 'checkin_10m' && !countdown.isExpired;
-  const isAutoPlayLive =
-    session.status === 'playing' ||
-    (session.status === 'checkin_10m' && countdown.isExpired);
-  const isFinished = session.status === 'finished';
+  const isCheckinClosed =
+    checkinPhase === 'checkin_closed' || checkinPhase === 'final_countdown';
+  const isAutoPlayLive = checkinPhase === 'live';
+  const isFinished = checkinPhase === 'finished';
 
   const progressRatio = isCheckinWaiting
     ? Math.max(0, Math.min(1, countdown.totalSeconds / TEN_MINUTES_SECONDS))
@@ -61,9 +63,9 @@ export function LobbyTimerCard({
 
   const ringColor = isAutoPlayLive
     ? '#10b981'
-    : isCheckinWaiting && countdown.totalSeconds <= 30
+    : checkinPhase === 'final_countdown'
       ? '#f43f5e'
-      : isCheckinWaiting && countdown.totalSeconds <= 120
+      : checkinPhase === 'checkin_closed'
         ? '#fbbf24'
         : '#f97316';
 
@@ -106,7 +108,7 @@ export function LobbyTimerCard({
             ) : isCheckinWaiting ? (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/20 px-3 py-1 text-[11px] font-black text-amber-200">
                 <Timer className="h-3.5 w-3.5 animate-pulse" />
-                CHECK-IN 10 MENIT DIBUKA
+                {checkinPhase === 'final_countdown' ? 'CHECK-IN DITUTUP • HITUNG MUNDUR FINAL' : isCheckinClosed ? 'CHECK-IN DITUTUP • SKUAD 7 VS 7 DIKUNCI' : 'CHECK-IN BUKA • TUTUP DI SISA 04:00'}
               </span>
             ) : isFinished ? (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/20 px-3 py-1 text-[11px] font-black text-sky-200">
@@ -145,8 +147,15 @@ export function LobbyTimerCard({
               </span>
               <span className="inline-flex items-center gap-1 text-emerald-300">
                 <Users className="h-3.5 w-3.5" />
-                {approvedCount}/{session.maxSlots} ACC &bull; {checkedInCount} Check-In &bull;{' '}
-                <strong className="text-sky-300">{botCount} Bot AI</strong>
+                {approvedCount}/{session.maxSlots} ACC &bull; {checkedInCount} Siap Main
+                {lateNoShowCount > 0 ? (
+                  <>
+                    {' '}
+                    &bull;{' '}
+                    <span className="text-amber-300">{lateNoShowCount} Telat</span>
+                  </>
+                ) : null}{' '}
+                &bull; <strong className="text-sky-300">{botCount} Bot AI</strong>
               </span>
             </p>
           </div>

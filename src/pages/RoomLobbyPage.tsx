@@ -6,10 +6,8 @@ import {
   CheckCircle2,
   Clock,
   Copy,
-  Hash,
   Lock,
   QrCode,
-  Shield,
   ShieldCheck,
   Volume2,
   VolumeX,
@@ -20,7 +18,9 @@ import { LobbyTimerCard } from '../components/lobby/LobbyTimerCard';
 import { MiniArenaPreview } from '../components/lobby/MiniArenaPreview';
 import { LobbySquadList } from '../components/lobby/LobbySquadList';
 import { LobbyQuickChat } from '../components/lobby/LobbyQuickChat';
-import { useLobbyCountdown } from '../hooks/useLobbyCountdown';
+import { FormationPitchPicker } from '../components/formation/FormationPitchPicker';
+import { getSlotMeta } from '../data/formation';
+import { getCheckinPhase, isCheckinClosedPhase, useLobbyCountdown } from '../hooks/useLobbyCountdown';
 import { useAdminAuth } from '../lib/adminAuth';
 import {
   addLobbyMessage,
@@ -35,12 +35,13 @@ import {
   startTenMinuteTimerNow,
   subscribeStore,
   updateTicketPreferences,
+  fetchSessionSlotOccupancy,
+  saveSession,
+  type SlotOccupancy,
 } from '../lib/mabarStore';
-import type {
-  LobbyChatMessage,
+import type { LobbyChatMessage,
   MabarSession,
-  ParticipantTicket,
-} from '../types/mabar';
+  ParticipantTicket, GoalScorerRecord } from '../types/mabar';
 
 export function RoomLobbyPage() {
   const { code } = useParams<{ code: string }>();
@@ -69,6 +70,25 @@ export function RoomLobbyPage() {
 
   const { auth: adminAuth } = useAdminAuth();
   const isAdmin = Boolean(adminAuth);
+  const [spectatorMode, setSpectatorMode] = useState(false);
+  const [showPitchEditor, setShowPitchEditor] = useState(false);
+  const [slotOccupancy, setSlotOccupancy] = useState<SlotOccupancy[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    const refreshSlots = async () => {
+      const rows = await fetchSessionSlotOccupancy(session.id);
+      if (active) setSlotOccupancy(rows);
+    };
+    void refreshSlots();
+    const unsub = subscribeStore(() => {
+      void refreshSlots();
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [session.id]);
 
   useEffect(() => {
     const sync = () => {
@@ -97,13 +117,13 @@ export function RoomLobbyPage() {
 
   const countdown = useLobbyCountdown(session.kickoffAt);
 
+  const checkinPhase = getCheckinPhase(session.status, countdown);
+  const isCheckinClosed = isCheckinClosedPhase(checkinPhase);
   const isCheckinWaiting =
     session.status === 'checkin_10m' && !countdown.isExpired;
-  const isAutoPlayLive =
-    session.status === 'playing' ||
-    (session.status === 'checkin_10m' && countdown.isExpired);
-  const isFinished = session.status === 'finished';
-  const canEditPrefs = !isAutoPlayLive && !isFinished;
+  const isAutoPlayLive = checkinPhase === 'live';
+  const isFinished = checkinPhase === 'finished';
+  const canEditPrefs = !isCheckinClosed && !isFinished;
 
   const showToast = (text: string) => {
     setToast(text);
@@ -207,17 +227,100 @@ export function RoomLobbyPage() {
     () => tickets.filter((t) => t.status === 'approved'),
     [tickets],
   );
-  const checkedInCount = useMemo(
-    () => approvedTickets.filter((t) => Boolean(t.checkedInAt)).length,
+  const checkedInTickets = useMemo(
+    () => approvedTickets.filter((t) => Boolean(t.checkedInAt)),
     [approvedTickets],
   );
-  const botCount = Math.max(0, session.maxSlots - approvedTickets.length);
+  const lateNoShowTickets = useMemo(
+    () => (isCheckinClosed ? approvedTickets.filter((t) => !t.checkedInAt) : []),
+    [approvedTickets, isCheckinClosed],
+  );
+  const activeLineupTickets = isCheckinClosed
+    ? checkedInTickets
+    : approvedTickets;
+  const checkedInCount = checkedInTickets.length;
+  const botCount = Math.max(0, session.maxSlots - activeLineupTickets.length);
 
   const isRoomMismatch =
     session.roomCode === '-' ||
     (urlCode.length > 0 && urlCode !== session.roomCode.toUpperCase());
 
   const hasApprovedAccess = myTicket?.status === 'approved';
+  const needsCheckInGate = Boolean(
+    hasApprovedAccess && myTicket && !myTicket.checkedInAt && !isAdmin,
+  );
+  const showCheckInGateOnly = needsCheckInGate && !spectatorMode;
+  const canControlPlayer = Boolean(
+    isAdmin || (hasApprovedAccess && myTicket?.checkedInAt && !spectatorMode),
+  );
+  const [liveScore, setLiveScore] = useState<{ a: number; b: number } | null>(null);
+  const [liveScorers, setLiveScorers] = useState<GoalScorerRecord[]>([]);
+  const [localMaghrib, setLocalMaghrib] = useState(false);
+  const sessionRef = useRef(session);
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
+  useEffect(() => {
+    if (session.status === 'checkin_10m' || session.status === 'open_registration') {
+      setLiveScore(null);
+      setLiveScorers([]);
+      setLocalMaghrib(false);
+    }
+  }, [session.id, session.status]);
+  const displayScorers =
+    liveScorers.length > 0 ? liveScorers : session.goalScorers ?? [];
+  const displaySession = useMemo(() => {
+    if (!liveScore && !localMaghrib && liveScorers.length === 0) return session;
+    return {
+      ...session,
+      scoreA: liveScore ? liveScore.a : session.scoreA,
+      scoreB: liveScore ? liveScore.b : session.scoreB,
+      goalScorers: displayScorers,
+      status:
+        localMaghrib && session.status !== 'finished'
+          ? ('finished' as const)
+          : session.status,
+    };
+  }, [session, liveScore, liveScorers, localMaghrib, displayScorers]);
+  const handleLiveScoreChange = (
+    scoreA: number,
+    scoreB: number,
+    scorers: GoalScorerRecord[],
+  ) => {
+    setLiveScore({ a: scoreA, b: scoreB });
+    setLiveScorers(scorers);
+    if (isAdmin && sessionRef.current.status !== 'finished') {
+      const nextSession = {
+        ...sessionRef.current,
+        scoreA,
+        scoreB,
+        goalScorers: scorers,
+      };
+      sessionRef.current = nextSession;
+      saveSession(nextSession);
+    }
+  };
+  const handleMatchEnd = (
+    scoreA: number,
+    scoreB: number,
+    scorers: GoalScorerRecord[],
+  ) => {
+    setLiveScore({ a: scoreA, b: scoreB });
+    setLiveScorers(scorers);
+    setLocalMaghrib(true);
+    if (isAdmin && sessionRef.current.status !== 'finished') {
+      const nextSession = {
+        ...sessionRef.current,
+        status: 'finished' as const,
+        scoreA,
+        scoreB,
+        goalScorers: scorers,
+      };
+      sessionRef.current = nextSession;
+      saveSession(nextSession);
+    }
+  };
+  const mySlotMeta = getSlotMeta(myTicket?.preferredSlot);
   const isTicketRoomOutdated = Boolean(
     myTicket &&
       myTicket.roomCode.toUpperCase() !== session.roomCode.toUpperCase() &&
@@ -236,22 +339,24 @@ export function RoomLobbyPage() {
 
   const handleCheckIn = () => {
     if (!myTicket) return;
+    if (isCheckinClosed) {
+      showToast('Check-In sudah ditutup (sisa <= 04:00). Slot kamu diisi Bot AI.');
+      return;
+    }
     checkInTicket(myTicket.ticketCode);
     showToast('Mantap! Kamu sudah Check-In & siap bermain.');
   };
 
-  const handleTeamChange = (team: 'A' | 'B') => {
-    if (!myTicket || !canEditPrefs) return;
-    updateTicketPreferences(myTicket.ticketCode, { preferredTeam: team });
-    showToast(
-      `Berpindah ke ${team === 'A' ? session.teamAName : session.teamBName}.`,
-    );
-  };
-
-  const handleRoleChange = (role: 'inti' | 'kiper' | 'cadangan') => {
-    if (!myTicket || !canEditPrefs) return;
-    updateTicketPreferences(myTicket.ticketCode, { preferredRole: role });
-    showToast(`Posisi diubah ke ${role.toUpperCase()}.`);
+  const handleSelectSlot = (team: 'A' | 'B', slot: number) => {
+    if (!myTicket || !canEditPrefs || slot === 0) return;
+    const meta = getSlotMeta(slot);
+    updateTicketPreferences(myTicket.ticketCode, {
+      preferredTeam: team,
+      preferredRole: 'inti',
+      preferredSlot: slot,
+    });
+    const teamLabel = team === 'A' ? session.teamAName : session.teamBName;
+    showToast(`Posisi diubah ke ${teamLabel} - ${meta ? `${meta.code} (${meta.label})` : `Slot ${slot + 1}`}.`);
   };
 
   const handleSaveJersey = () => {
@@ -515,11 +620,12 @@ export function RoomLobbyPage() {
 
         {/* 1. Hero Timer 10 Menit & Papan Skor */}
         <LobbyTimerCard
-          session={session}
+          session={displaySession}
           countdown={countdown}
           approvedCount={approvedTickets.length}
           checkedInCount={checkedInCount}
           botCount={botCount}
+          lateNoShowCount={lateNoShowTickets.length}
           isAdmin={isAdmin}
           onAdminStartTimer={() => {
             startTenMinuteTimerNow();
@@ -531,179 +637,334 @@ export function RoomLobbyPage() {
           }}
         />
 
-        {/* 2. Panel Check-In & Pengaturan Tiket User */}
-        {hasApprovedAccess && myTicket && (
-          <section className="rounded-2xl border border-orange-500/35 bg-[#131a26] p-4 sm:p-5">
-            <div className="grid gap-4 lg:grid-cols-12 lg:items-center">
-              {/* Identitas tiket & tombol Check-In */}
-              <div className="space-y-3 lg:col-span-5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
-                      Tiket Terverifikasi &bull; {myTicket.ticketCode}
-                    </p>
-                    <h2 className="text-base font-black text-white sm:text-lg">
-                      {myTicket.playerName}{' '}
-                      <span className="font-mono text-orange-400">
-                        #{myTicket.jerseyNumber}
-                      </span>
-                    </h2>
-                  </div>
-                  <span className="rounded-full bg-emerald-500/20 px-2.5 py-1 text-[10px] font-black text-emerald-300">
-                    {formatRupiah(myTicket.totalAmount)}
+        {/* 2. Gerbang Check-In (Arena 3D baru terbuka setelah klik Check-In) */}
+        {showCheckInGateOnly && myTicket ? (
+          <section className="space-y-5 rounded-3xl border border-orange-500/40 bg-[#131a26] p-5 shadow-2xl sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                  Tahap Wajib Sebelum Masuk Arena 3D &bull; {myTicket.ticketCode}
+                </p>
+                <h2 className="mt-1 text-xl font-black text-white sm:text-2xl">
+                  Check-In Kehadiran: {myTicket.playerName}{' '}
+                  <span className="font-mono text-orange-400">
+                    #{myTicket.jerseyNumber}
                   </span>
-                </div>
+                </h2>
+                <p className="mt-1 text-xs text-slate-300">
+                  Tim:{' '}
+                  <strong className="text-white">
+                    {myTicket.preferredTeam === 'A' ? session.teamAName : session.teamBName}
+                  </strong>{' '}
+                  &bull; Posisi:{' '}
+                  <strong className="text-emerald-300">
+                    {mySlotMeta
+                      ? `${mySlotMeta.code} (${mySlotMeta.label})`
+                      : myTicket.preferredRole.toUpperCase()}
+                  </strong>
+                </p>
+              </div>
+              <span className="rounded-full bg-emerald-500/20 px-3 py-1 text-xs font-black text-emerald-300">
+                {formatRupiah(myTicket.totalAmount)} &bull; LUNAS
+              </span>
+            </div>
 
-                {myTicket.checkedInAt ? (
-                  <div className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2.5 text-xs font-black text-emerald-200 sm:text-sm">
-                    <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-400" />
-                    <span>Anda Sudah Check-In &amp; Siap Main!</span>
-                  </div>
-                ) : (
+            {(isCheckinClosed || isFinished) ? (
+              <div className="space-y-3 rounded-2xl border border-rose-500/40 bg-rose-500/15 p-4 text-center">
+                <p className="text-sm font-black text-rose-200">
+                  {isFinished
+                    ? 'Pertandingan Sudah Selesai — Pendaftaran & Check-In Ditutup'
+                    : isAutoPlayLive
+                      ? 'Pertandingan Sudah Dimulai (Auto-Play Live) — Slot Diisi Bot AI'
+                      : 'Check-In Sudah Ditutup Otomatis (Sisa ≤ 04:00) — Slot Diisi Bot AI'}
+                </p>
+                <p className="text-xs text-rose-200/80">
+                  {isFinished
+                    ? 'Tiket kamu tetap tercatat di riwayat sesi ini. Kamu masih bisa membuka daftar skuad dan tampilan Arena 3D.'
+                    : isAutoPlayLive
+                      ? 'Batas Check-In sudah lewat karena laga sedang berlangsung. Kamu tetap bisa menonton jalannya pertandingan lewat Mode Penonton 3D.'
+                      : 'Tiket kamu tetap tercatat. Hubungi wasit/admin jika ada kendala, atau tetap tonton jalannya laga.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSpectatorMode(true)}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-600 bg-[#0b0f17] px-5 py-2.5 text-xs font-bold text-white transition hover:border-sky-400 hover:text-sky-200"
+                >
+                  {isFinished
+                    ? 'Lihat Skuad & Arena 3D'
+                    : 'Tonton Pertandingan (Mode Penonton 3D)'}
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2 rounded-2xl border border-orange-500/35 bg-orange-500/10 p-4">
+                <button
+                  type="button"
+                  onClick={handleCheckIn}
+                  className={`flex min-h-[54px] w-full items-center justify-center gap-2 rounded-xl bg-orange-500 px-5 py-3 text-base font-black text-white shadow-lg shadow-orange-500/25 transition hover:bg-orange-400 active:scale-[0.98] ${
+                    isCheckinWaiting ? 'animate-pulse' : ''
+                  }`}
+                >
+                  <CheckCircle2 className="h-5 w-5" />
+                  <span>Konfirmasi Siap Main (Check-In) &amp; Buka Arena 3D</span>
+                </button>
+                <p className="text-center text-[11px] font-semibold text-amber-300/95">
+                  Arena 3D terbuka otomatis setelah kamu klik Check-In. Batas tutup otomatis: sisa 04:00.
+                </p>
+              </div>
+            )}
+
+            <div className="grid gap-5 lg:grid-cols-12 lg:items-start">
+              <div className="lg:col-span-8">
+                <FormationPitchPicker
+                  teamAName={session.teamAName}
+                  teamBName={session.teamBName}
+                  selectedTeam={myTicket.preferredTeam}
+                  selectedSlot={myTicket.preferredSlot ?? null}
+                  occupancy={slotOccupancy}
+                  myCurrentTeam={myTicket.preferredTeam}
+                  myCurrentSlot={myTicket.preferredSlot ?? null}
+                  disabled={!canEditPrefs}
+                  compact
+                  onTeamTabChange={(team) => {
+                    if (!canEditPrefs) return;
+                    if (team === myTicket.preferredTeam) return;
+                    const fallbackSlot = [6, 5, 4, 3, 2, 1, 0].find(
+                      (s) =>
+                        !slotOccupancy.some(
+                          (o) => o.preferredTeam === team && o.preferredSlot === s,
+                        ),
+                    );
+                    if (fallbackSlot !== undefined) {
+                      handleSelectSlot(team, fallbackSlot);
+                    } else {
+                      showToast('Semua posisi di tim ini sudah terisi.');
+                    }
+                  }}
+                  onSelectSlot={handleSelectSlot}
+                />
+              </div>
+
+              <div className="space-y-3 rounded-2xl border border-slate-800 bg-[#0b0f17]/80 p-4 lg:col-span-4">
+                <p className="text-xs font-black uppercase tracking-wider text-slate-300">
+                  Nomor Punggung
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    max={99}
+                    disabled={!canEditPrefs}
+                    value={jerseyDraft}
+                    onChange={(e) => setJerseyDraft(e.target.value)}
+                    className="min-h-[42px] w-full rounded-xl border border-slate-700 bg-[#131a26] px-3 font-mono text-base font-bold text-white focus:border-orange-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                  />
                   <button
                     type="button"
-                    onClick={handleCheckIn}
-                    className={`flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-orange-500 px-4 py-3 text-sm font-black text-white shadow-lg shadow-orange-500/25 transition hover:bg-orange-400 ${
-                      isCheckinWaiting ? 'animate-pulse' : ''
-                    }`}
+                    disabled={!canEditPrefs}
+                    onClick={handleSaveJersey}
+                    className="min-h-[42px] shrink-0 rounded-xl bg-slate-800 px-4 text-xs font-bold text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    <CheckCircle2 className="h-5 w-5" />
-                    <span>Konfirmasi Siap Main (Check-In)</span>
+                    Simpan
                   </button>
-                )}
-              </div>
-
-              {/* Atur Tim, Posisi & Nomor Punggung */}
-              <div className="grid gap-3 border-t border-slate-800 pt-4 sm:grid-cols-3 lg:col-span-7 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0">
-                <div>
-                  <label className="mb-1.5 flex items-center gap-1 text-[11px] font-bold text-slate-300">
-                    <Shield className="h-3.5 w-3.5 text-orange-400" />
-                    <span>Pilih Tim</span>
-                  </label>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      disabled={!canEditPrefs}
-                      onClick={() => handleTeamChange('A')}
-                      className={`min-h-[40px] truncate rounded-xl border px-2 text-xs font-extrabold transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                        myTicket.preferredTeam === 'A'
-                          ? 'border-orange-400 bg-orange-500/20 text-orange-200'
-                          : 'border-slate-700 bg-[#0b0f17] text-slate-300'
-                      }`}
-                    >
-                      {session.teamAName}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!canEditPrefs}
-                      onClick={() => handleTeamChange('B')}
-                      className={`min-h-[40px] truncate rounded-xl border px-2 text-xs font-extrabold transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                        myTicket.preferredTeam === 'B'
-                          ? 'border-sky-400 bg-sky-500/20 text-sky-200'
-                          : 'border-slate-700 bg-[#0b0f17] text-slate-300'
-                      }`}
-                    >
-                      {session.teamBName}
-                    </button>
-                  </div>
                 </div>
-
-                <div>
-                  <label className="mb-1.5 block text-[11px] font-bold text-slate-300">
-                    Posisi Bermain
-                  </label>
-                  <div className="grid grid-cols-3 gap-1">
-                    {(
-                      [
-                        { id: 'inti', label: 'Inti' },
-                        { id: 'kiper', label: 'Kiper' },
-                        { id: 'cadangan', label: 'Cad' },
-                      ] as const
-                    ).map((role) => (
-                      <button
-                        key={role.id}
-                        type="button"
-                        disabled={!canEditPrefs}
-                        onClick={() => handleRoleChange(role.id)}
-                        className={`min-h-[40px] rounded-xl border px-1.5 text-[11px] font-bold transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                          myTicket.preferredRole === role.id
-                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                            : 'border-slate-700 bg-[#0b0f17] text-slate-300'
-                        }`}
-                      >
-                        {role.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="lobby-jersey"
-                    className="mb-1.5 flex items-center gap-1 text-[11px] font-bold text-slate-300"
-                  >
-                    <Hash className="h-3.5 w-3.5 text-slate-400" />
-                    <span>No. Punggung</span>
-                  </label>
-                  <div className="flex gap-1.5">
-                    <input
-                      id="lobby-jersey"
-                      type="number"
-                      inputMode="numeric"
-                      min={0}
-                      max={99}
-                      disabled={!canEditPrefs}
-                      value={jerseyDraft}
-                      onChange={(e) => setJerseyDraft(e.target.value)}
-                      className="min-h-[40px] w-full rounded-xl border border-slate-700 bg-[#0b0f17] px-2.5 font-mono text-base font-bold text-white focus:border-orange-500 focus:outline-none disabled:opacity-50 sm:text-sm"
-                    />
-                    <button
-                      type="button"
-                      disabled={!canEditPrefs}
-                      onClick={handleSaveJersey}
-                      className="min-h-[40px] shrink-0 rounded-xl bg-slate-800 px-3 text-[11px] font-bold text-white transition hover:bg-orange-500 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      Simpan
-                    </button>
-                  </div>
-                </div>
+                <p className="text-[11px] leading-relaxed text-slate-400">
+                  Kamu masih bisa memindahkan posisi pada formasi 1-3-2-1 atau nomor punggung selama sisa waktu belum menyentuh <strong className="text-amber-300">04:00</strong>.
+                </p>
               </div>
             </div>
-            {!canEditPrefs && (
-              <p className="mt-3 text-[11px] text-amber-300/80">
-                Susunan tim dan posisi dikunci karena pertandingan sudah dimulai
-                atau selesai.
-              </p>
-            )}
           </section>
-        )}
+        ) : (
+          <>
+            {hasApprovedAccess && myTicket && (
+              <section className="rounded-2xl border border-emerald-500/35 bg-[#131a26] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-400" />
+                    <div>
+                      <p className="text-xs font-black text-emerald-200">
+                        {myTicket.checkedInAt
+                          ? `Siap Main • ${myTicket.playerName} #${myTicket.jerseyNumber}`
+                          : `Mode Penonton • ${myTicket.playerName} #${myTicket.jerseyNumber}`}
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        {myTicket.preferredTeam === 'A' ? session.teamAName : session.teamBName} &bull;{' '}
+                        {mySlotMeta
+                          ? `${mySlotMeta.code} (${mySlotMeta.label})`
+                          : myTicket.preferredRole.toUpperCase()}
+                      </p>
+                    </div>
+                  </div>
 
-        {/* 3. Arena 3D Kampung Sore (Full-Width Cinema) */}
-        <MiniArenaPreview
-          session={session}
-          approvedTickets={approvedTickets}
-          myTicketCode={myTicket?.ticketCode ?? null}
-          isLive={isAutoPlayLive}
-        />
+                  {canEditPrefs && (
+                    <button
+                      type="button"
+                      onClick={() => setShowPitchEditor((prev) => !prev)}
+                      className="min-h-[38px] rounded-xl border border-slate-700 bg-[#0b0f17] px-3.5 text-xs font-bold text-slate-200 transition hover:border-emerald-400 hover:text-emerald-200"
+                    >
+                      {showPitchEditor ? 'Tutup Formasi' : 'Ubah Posisi Formasi'}
+                    </button>
+                  )}
+                </div>
 
-        {/* 4. Daftar Skuad Tim A vs Tim B + Obrolan Cepat */}
-        <div className="grid gap-5 lg:grid-cols-12">
-          <div className="lg:col-span-7">
-            <LobbySquadList
-              session={session}
-              approvedTickets={approvedTickets}
+                {showPitchEditor && canEditPrefs && (
+                  <div className="mt-4 grid gap-4 border-t border-slate-800 pt-4 lg:grid-cols-12">
+                    <div className="lg:col-span-8">
+                      <FormationPitchPicker
+                        teamAName={session.teamAName}
+                        teamBName={session.teamBName}
+                        selectedTeam={myTicket.preferredTeam}
+                        selectedSlot={myTicket.preferredSlot ?? null}
+                        occupancy={slotOccupancy}
+                        myCurrentTeam={myTicket.preferredTeam}
+                        myCurrentSlot={myTicket.preferredSlot ?? null}
+                        compact
+                        onTeamTabChange={(team) => {
+                          if (team === myTicket.preferredTeam) return;
+                          const fallbackSlot = [6, 5, 4, 3, 2, 1, 0].find(
+                            (s) =>
+                              !slotOccupancy.some(
+                                (o) => o.preferredTeam === team && o.preferredSlot === s,
+                              ),
+                          );
+                          if (fallbackSlot !== undefined) {
+                            handleSelectSlot(team, fallbackSlot);
+                          }
+                        }}
+                        onSelectSlot={handleSelectSlot}
+                      />
+                    </div>
+                    <div className="space-y-2 lg:col-span-4">
+                      <label className="block text-[11px] font-bold text-slate-300">
+                        Nomor Punggung (1-99)
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={1}
+                          max={99}
+                          value={jerseyDraft}
+                          onChange={(e) => setJerseyDraft(e.target.value)}
+                          className="min-h-[40px] w-full rounded-xl border border-slate-700 bg-[#0b0f17] px-2.5 font-mono text-base font-bold text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleSaveJersey}
+                          className="min-h-[40px] shrink-0 rounded-xl bg-slate-800 px-3 text-[11px] font-bold text-white hover:bg-slate-700"
+                        >
+                          Simpan
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* 3. Arena 3D Kampung Sore (Full-Width Cinema) */}
+            <MiniArenaPreview
+              session={displaySession}
+              approvedTickets={activeLineupTickets}
               myTicketCode={myTicket?.ticketCode ?? null}
               isLive={isAutoPlayLive}
+              canControl={canControlPlayer}
+              onScoreChange={handleLiveScoreChange}
+              onMatchEnd={handleMatchEnd}
             />
-          </div>
-          <div className="lg:col-span-5">
-            <LobbyQuickChat
-              messages={messages}
-              myTicketCode={myTicket?.ticketCode ?? null}
-              onSendMessage={handleSendChat}
-            />
-          </div>
-        </div>
+
+            {(isFinished || localMaghrib || displayScorers.length > 0) && (
+              <section className="rounded-2xl border border-amber-500/35 bg-[#131a26] p-4 shadow-lg">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+                  <p className="text-xs font-black uppercase tracking-wider text-amber-300">
+                    {isFinished || localMaghrib
+                      ? 'Maghrib — Rekap Pencetak Gol & Skor Akhir'
+                      : 'Pencetak Gol Sementara (Live)'}
+                  </p>
+                  <span className="rounded-full bg-[#0b0f17] px-3 py-0.5 font-mono text-xs font-black text-white">
+                    {displaySession.teamAName} {displaySession.scoreA ?? 0} - {displaySession.scoreB ?? 0} {displaySession.teamBName}
+                  </span>
+                </div>
+                {displayScorers.length === 0 ? (
+                  <p className="mt-2.5 text-xs text-slate-400">
+                    Tidak ada gol tercipta pada pertandingan ini.
+                  </p>
+                ) : (
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                    {(['A', 'B'] as const).map((teamKey) => {
+                      const list = displayScorers.filter((sc) => sc.team === teamKey);
+                      const teamLabel = teamKey === 'A' ? displaySession.teamAName : displaySession.teamBName;
+                      const accent = teamKey === 'A' ? 'text-orange-300' : 'text-sky-300';
+                      return (
+                        <div key={teamKey} className="rounded-xl border border-slate-800 bg-[#0b0f17]/80 p-3">
+                          <p className={`text-[11px] font-black uppercase tracking-wide ${accent}`}>
+                            {teamLabel}
+                          </p>
+                          {list.length === 0 ? (
+                            <p className="mt-1.5 text-[11px] text-slate-500">Belum ada gol</p>
+                          ) : (
+                            <ul className="mt-2 space-y-1 text-xs">
+                              {list.map((sc) => (
+                                <li
+                                  key={`${sc.team}-${sc.name}-${sc.jerseyNumber}`}
+                                  className="flex items-center justify-between gap-2 text-slate-200"
+                                >
+                                  <span className="truncate font-semibold">
+                                    {sc.name} {sc.jerseyNumber > 0 ? `#${sc.jerseyNumber}` : ''}
+                                  </span>
+                                  <span className="shrink-0 font-mono text-[11px] font-black text-amber-300">
+                                    {sc.goals} Gol
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* 4. Daftar Skuad Tim A vs Tim B + Obrolan Cepat */}
+            <div className="grid gap-5 lg:grid-cols-12">
+              <div className="space-y-4 lg:col-span-7">
+                <LobbySquadList
+                  session={session}
+                  approvedTickets={activeLineupTickets}
+                  myTicketCode={myTicket?.ticketCode ?? null}
+                  isLive={isAutoPlayLive}
+                />
+
+                {lateNoShowTickets.length > 0 && (
+                  <section className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4">
+                    <p className="text-xs font-black uppercase tracking-wider text-amber-300">
+                      Belum Check-In Sebelum 04:00 ({lateNoShowTickets.length}) &bull; Slot Diisi Bot AI
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {lateNoShowTickets.map((late) => (
+                        <span
+                          key={late.ticketCode}
+                          className="rounded-full border border-amber-400/30 bg-[#0b0f17]/80 px-3 py-1 text-[11px] font-bold text-amber-100"
+                        >
+                          {late.playerName} #{late.jerseyNumber} ({late.preferredTeam === 'A' ? session.teamAName : session.teamBName})
+                        </span>
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </div>
+              <div className="lg:col-span-5">
+                <LobbyQuickChat
+                  messages={messages}
+                  myTicketCode={myTicket?.ticketCode ?? null}
+                  onSendMessage={handleSendChat}
+                />
+              </div>
+            </div>
+          </>
+        )}
       </main>
     </div>
   );

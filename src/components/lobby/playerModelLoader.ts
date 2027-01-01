@@ -36,7 +36,7 @@ export type HairStyleVariant = 'spiky' | 'afro' | 'wavy' | 'bandana';
 
 export interface ModularPlayerOptions {
   team: 'A' | 'B' | 'REF';
-  role: 'kiper' | 'inti' | 'cadangan' | 'ref';
+  role: 'kiper' | 'inti' | 'ref';
   jerseyHex: number;
   shortsHex?: number;
   accentHex?: number;

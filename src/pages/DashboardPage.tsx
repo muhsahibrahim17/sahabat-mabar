@@ -19,6 +19,11 @@ import { UpcomingMatchRow } from '../components/dashboard/UpcomingMatchRow';
 import { QrisPaymentModal } from '../components/payment/QrisPaymentModal';
 import { GAMES_CATALOG } from '../data/games';
 import {
+  getCheckinPhase,
+  isCheckinClosedPhase,
+  useLobbyCountdown,
+} from '../hooks/useLobbyCountdown';
+import {
   clearMyTicket,
   subscribeStoreError,
   getGameById,
@@ -61,8 +66,34 @@ export function DashboardPage() {
   }, []);
 
   const isSessionActive = session.status !== 'unscheduled';
+  const countdown = useLobbyCountdown(isSessionActive ? session.kickoffAt : '');
+  const checkinPhase = getCheckinPhase(session.status, countdown);
+  const isRegistrationClosed = isSessionActive && isCheckinClosedPhase(checkinPhase);
   const hasApprovedTicket = activeTicket?.status === 'approved';
   const canEnterLobby = hasApprovedTicket && isSessionActive;
+
+  const registrationClosedAlert =
+    checkinPhase === 'finished'
+      ? 'Pertandingan sudah selesai. Pendaftaran untuk sesi ini sudah ditutup.'
+      : checkinPhase === 'live'
+        ? 'Pertandingan sedang berlangsung (Auto-Play Live). Pendaftaran baru sudah ditutup.'
+        : 'Pendaftaran & Check-In sudah ditutup otomatis (sisa waktu ≤ 04:00).';
+
+  const handleOpenJoinModal = () => {
+    if (activeTicket) {
+      setIsQrisOpen(true);
+      return;
+    }
+    if (!isSessionActive) {
+      setLockedGame(getGameById(session.gameId));
+      return;
+    }
+    if (isRegistrationClosed) {
+      window.alert(registrationClosedAlert);
+      return;
+    }
+    setIsQrisOpen(true);
+  };
 
   const filteredGames = useMemo(() => {
     return GAMES_CATALOG.filter((game) => {
@@ -118,18 +149,24 @@ export function DashboardPage() {
       navigate(`/room/${session.roomCode}`);
       return;
     }
-    if (!isSessionActive) {
-      setLockedGame(getGameById(session.gameId));
-      return;
-    }
-    setIsQrisOpen(true);
+    handleOpenJoinModal();
   };
 
   const mainButtonLabel = canEnterLobby
-    ? 'Masuk Lobi'
+    ? checkinPhase === 'live'
+      ? 'Tonton Live'
+      : checkinPhase === 'finished'
+        ? 'Lihat Lobi'
+        : 'Masuk ke Check-In'
     : activeTicket
       ? 'Lihat Tiket'
-      : 'Gabung Mabar / Login';
+      : checkinPhase === 'finished'
+        ? 'Sesi Selesai'
+        : checkinPhase === 'live'
+          ? 'Laga Sedang Live'
+          : isRegistrationClosed
+            ? 'Daftar Ditutup'
+            : 'Gabung Mabar / Login';
 
   return (
     <div className="min-h-screen bg-[#0b0f17] text-slate-100">
@@ -258,7 +295,7 @@ export function DashboardPage() {
                 }}
                 className="mt-4 rounded-xl bg-orange-500 px-4 py-2 text-xs font-extrabold text-white hover:bg-orange-400"
               >
-                Tampilkan Semua 10 Cabang
+                Tampilkan Semua 8 Cabang
               </button>
             </div>
           ) : (
@@ -269,7 +306,8 @@ export function DashboardPage() {
                   game={game}
                   session={session}
                   hasApprovedTicket={hasApprovedTicket}
-                  onJoinActive={() => setIsQrisOpen(true)}
+                  hasExistingTicket={Boolean(activeTicket)}
+                  onJoinActive={handleOpenJoinModal}
                   onEnterLobby={() => navigate(`/room/${session.roomCode}`)}
                   onSelectLocked={(selected) => setLockedGame(selected)}
                 />
@@ -282,7 +320,7 @@ export function DashboardPage() {
           session={session}
           activeTicket={activeTicket}
           lockedPreviews={upcomingLockedPreviews}
-          onJoinClick={() => setIsQrisOpen(true)}
+          onJoinClick={handleOpenJoinModal}
           onEnterLobby={() => navigate(`/room/${session.roomCode}`)}
           onSelectLocked={(selected) => setLockedGame(selected)}
         />

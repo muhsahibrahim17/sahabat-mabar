@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Bot, Sparkles, Users, Box } from 'lucide-react';
 import { Arena3DKampung } from './Arena3DKampung';
-import type { GameId, MabarSession, ParticipantTicket } from '../../types/mabar';
+import type { GameId, MabarSession, ParticipantTicket, GoalScorerRecord } from '../../types/mabar';
 
 interface MiniArenaPreviewProps {
   session: MabarSession;
   approvedTickets: ParticipantTicket[];
   myTicketCode: string | null;
   isLive: boolean;
+  canControl?: boolean;
+  onScoreChange?: (scoreA: number, scoreB: number, scorers: GoalScorerRecord[]) => void;
+  onMatchEnd?: (scoreA: number, scoreB: number, scorers: GoalScorerRecord[]) => void;
 }
 
 interface Marker {
@@ -84,6 +87,9 @@ export function MiniArenaPreview({
   approvedTickets,
   myTicketCode,
   isLive,
+  canControl = false,
+  onScoreChange,
+  onMatchEnd,
 }: MiniArenaPreviewProps) {
   const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
   const [tick, setTick] = useState(0);
@@ -162,6 +168,9 @@ export function MiniArenaPreview({
         approvedTickets={approvedTickets}
         myTicketCode={myTicketCode}
         isLive={isLive}
+        canControl={canControl}
+        onScoreChange={onScoreChange}
+        onMatchEnd={onMatchEnd}
         onSwitch2D={() => setViewMode('2d')}
       />
     );

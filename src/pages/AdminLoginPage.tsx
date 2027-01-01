@@ -98,7 +98,7 @@ export function AdminLoginPage() {
               Panel Admin <span className="text-orange-400">SaHaBat Mabar</span>
             </h1>
             <p className="mt-1 text-xs text-slate-400">
-              Kelola jadwal 10 cabang, timer 10 menit, dan ACC QRIS GoPay.
+              Kelola jadwal 8 cabang, timer 10 menit, dan ACC QRIS GoPay.
             </p>
           </div>
 

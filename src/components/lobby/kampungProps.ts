@@ -1,8 +1,9 @@
+import type { AdBannerConfig } from '../../types/mabar';
 import * as THREE from 'three';
 import {
   createBambooLeafTexture,
   createBananaLeafTexture,
-  createBannerTexture,
+  createAdBannerTexture,
   createBarkTextureSet,
   createGrassTuftTexture,
   createGroundTextureSet,
@@ -1130,6 +1131,7 @@ export function buildKampungWorld(config: {
   kind: ArenaSurfaceKind;
   surfaceTheme?: SurfaceTheme;
   isStandardQuality: boolean;
+  adBanner?: AdBannerConfig;
 }): KampungWorldResult {
   const {
     halfW,
@@ -1137,6 +1139,7 @@ export function buildKampungWorld(config: {
     kind,
     surfaceTheme = 'tanah-merah',
     isStandardQuality,
+    adBanner,
   } = config;
   const group = new THREE.Group();
   const dummy = new THREE.Object3D();
@@ -1373,19 +1376,126 @@ export function buildKampungWorld(config: {
     group.add(post);
   }
 
-  for (const b of [
-    { x: -16.5, main: 'SAHABAT MABAR', sub: 'FAIR PLAY & GUYUB', bg: '#131a26', ac: '#f97316' },
-    { x: 16.5, main: 'RESPECT WASIT', sub: 'JAGA KEBERSIHAN', bg: '#14532d', ac: '#facc15' },
-  ]) {
-    if (Math.abs(b.x) > halfW) continue;
+  const adMain = (adBanner?.mainText ?? '').trim() || 'SPACE IKLAN';
+  const adSub = (adBanner?.subText ?? '').trim() || 'PASANG IKLAN / LOGO DI ADMIN';
+  const adLogo = (adBanner?.logoUrl ?? '').trim() || undefined;
+  const adThemes = [
+    { bg: '#131a26', ac: '#f97316' },
+    { bg: '#0f172a', ac: '#facc15' },
+    { bg: '#14532d', ac: '#22c55e' },
+  ];
+  const adEdgeMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.65,
+    metalness: 0.35,
+  });
+  // Pakai 3 tekstur bersama supaya ringan di HP walau papan banyak
+  const adFrontMats = adThemes.map(
+    (t) =>
+      new THREE.MeshStandardMaterial({
+        map: createAdBannerTexture({
+          mainText: adMain,
+          subText: adSub,
+          bgColor: t.bg,
+          accentColor: t.ac,
+          logoUrl: adLogo,
+        }),
+        roughness: 0.72,
+      }),
+  );
+  const adBoardH = kind === 'football' ? 1.08 : 0.98;
+  const adLegGeo = new THREE.BoxGeometry(0.42, adBoardH * 0.58, 0.1);
+  const addAdBoard = (
+    x: number,
+    z: number,
+    width: number,
+    rotY: number,
+    themeIdx: number,
+    withLegs: boolean,
+  ) => {
+    const fMat = adFrontMats[themeIdx % adFrontMats.length];
     const board = new THREE.Mesh(
-      new THREE.BoxGeometry(8.2, 0.92, 0.12),
-      new THREE.MeshStandardMaterial({ map: createBannerTexture(b.main, b.sub, b.bg, b.ac), roughness: 0.78 }),
+      new THREE.BoxGeometry(width, adBoardH, 0.14),
+      [adEdgeMat, adEdgeMat, adEdgeMat, adEdgeMat, fMat, fMat],
     );
-    board.position.set(b.x, 0.5, farRailZ + 0.12);
+    board.position.set(x, adBoardH / 2 + 0.04, z);
+    board.rotation.y = rotY;
+    board.castShadow = isStandardQuality;
+    board.receiveShadow = true;
     group.add(board);
+    if (withLegs) {
+      if (Math.abs(Math.sin(rotY)) < 0.5) {
+        // Papan memanjang sepanjang sumbu X (sisi utara/selatan)
+        const outDir = z < 0 ? -1 : 1;
+        for (const frac of [-0.36, 0.36]) {
+          const leg = new THREE.Mesh(adLegGeo, adEdgeMat);
+          leg.rotation.y = Math.PI / 2;
+          leg.position.set(x + width * frac, adBoardH * 0.29, z + outDir * 0.22);
+          group.add(leg);
+        }
+      } else {
+        // Papan memanjang sepanjang sumbu Z (samping kiri/kanan gawang)
+        const outDir = x < 0 ? -1 : 1;
+        for (const frac of [-0.36, 0.36]) {
+          const leg = new THREE.Mesh(adLegGeo, adEdgeMat);
+          leg.position.set(x + outDir * 0.22, adBoardH * 0.29, z + width * frac);
+          group.add(leg);
+        }
+      }
+    }
+  };
+
+  // 1) Sepanjang sisi utara / jauh lapangan (-Z, di depan pagar bambu)
+  const northGap = 0.55;
+  const northSpan = halfW * 2 + 2.6;
+  let northCount = Math.max(3, Math.ceil((northSpan + northGap) / 9.4));
+  if (northCount % 2 === 0) northCount += 1;
+  const northW = (northSpan - (northCount - 1) * northGap) / northCount;
+  const northStartX = -northSpan / 2 + northW / 2;
+  for (let i = 0; i < northCount; i += 1) {
+    const bx = northStartX + i * (northW + northGap);
+    addAdBoard(bx, farRailZ + 0.14, northW, 0, i, false);
   }
 
+  // 2) Samping kiri & kanan kedua gawang (luar garis gawang, depan penonton)
+  if (kind === 'football' || kind === 'futsal') {
+    const sideBoardX = halfW + 2.35;
+    const clearFromPost = goalHalfW + 1.4;
+    const sideEdgeMargin = 0.55;
+    const sideSpan = halfD - sideEdgeMargin - clearFromPost;
+    if (sideSpan >= 2.6) {
+      const sideGap = 0.55;
+      const sideCount = Math.max(1, Math.ceil((sideSpan + sideGap) / 9.75));
+      const sideW = (sideSpan - (sideCount - 1) * sideGap) / sideCount;
+      let colorIdx = 0;
+      for (const side of [-1, 1]) {
+        const bx = side * sideBoardX;
+        const rotY = side === -1 ? Math.PI / 2 : -Math.PI / 2;
+        for (const zSign of [-1, 1]) {
+          for (let i = 0; i < sideCount; i += 1) {
+            const distFromGoal = clearFromPost + sideW / 2 + i * (sideW + sideGap);
+            addAdBoard(bx, zSign * distFromGoal, sideW, rotY, colorIdx++, true);
+          }
+        }
+      }
+    }
+  }
+
+
+  // 3) Sepanjang sisi selatan lapangan (+Z, sejajar dengan jarak papan samping gawang)
+  if (kind === 'football' || kind === 'futsal') {
+    const southBoardZ = halfD + 2.35;
+    const southGap = 0.55;
+    const southSpan = halfW * 2 + 2.6;
+    let southCount = Math.max(3, Math.ceil((southSpan + southGap) / 9.4));
+    if (southCount % 2 === 0) southCount += 1;
+    const southW = (southSpan - (southCount - 1) * southGap) / southCount;
+    const southStartX = -southSpan / 2 + southW / 2;
+    for (let i = 0; i < southCount; i += 1) {
+      const bx = southStartX + i * (southW + southGap);
+      addAdBoard(bx, southBoardZ, southW, Math.PI, i, true);
+    }
+  }
   // Penonton Realistik Memenuhi Pinggir Lapangan (/instancing)
   const crowd = buildInstancedSpectators({
     halfW,

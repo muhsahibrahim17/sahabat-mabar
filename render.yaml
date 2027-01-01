@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: sahabat-mabar-ws
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    plan: free
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: MAX_ROOMS
+        value: "50"
+      - key: SNAPSHOT_EVERY_TICKS
+        value: "3"

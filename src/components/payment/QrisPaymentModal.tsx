@@ -14,7 +14,6 @@ import {
   User,
   Phone,
   Hash,
-  Shield,
   ArrowRight,
   ArrowLeft,
   AlertCircle,
@@ -25,7 +24,19 @@ import {
   ChevronUp,
   Play,
 } from 'lucide-react';
-import { formatRupiah, generateRoomCode } from '../../lib/mabarStore';
+import {
+  fetchSessionSlotOccupancy,
+  formatRupiah,
+  generateRoomCode,
+  subscribeStore,
+  type SlotOccupancy,
+} from '../../lib/mabarStore';
+import { FormationPitchPicker } from '../formation/FormationPitchPicker';
+import {
+  getCheckinPhase,
+  isCheckinClosedPhase,
+  useLobbyCountdown,
+} from '../../hooks/useLobbyCountdown';
 import type { MabarSession, ParticipantTicket } from '../../types/mabar';
 
 interface QrisPaymentModalProps {
@@ -89,9 +100,9 @@ export function QrisPaymentModal({
   const [whatsapp, setWhatsapp] = useState('');
   const [jerseyNumber, setJerseyNumber] = useState('10');
   const [preferredTeam, setPreferredTeam] = useState<'A' | 'B'>('A');
-  const [preferredRole, setPreferredRole] = useState<
-    'inti' | 'kiper' | 'cadangan'
-  >('inti');
+  const [, setPreferredRole] = useState<'inti' | 'kiper'>('inti');
+  const [preferredSlot, setPreferredSlot] = useState<number | null>(null);
+  const [slotOccupancy, setSlotOccupancy] = useState<SlotOccupancy[]>([]);
   const [formError, setFormError] = useState('');
 
   const [draftTicketCode, setDraftTicketCode] = useState('');
@@ -103,6 +114,36 @@ export function QrisPaymentModal({
   const [qrisError, setQrisError] = useState(false);
   const [isZoomed, setIsZoomed] = useState(false);
   const [showQrisInTicket, setShowQrisInTicket] = useState(false);
+  const countdown = useLobbyCountdown(
+    session.status !== 'unscheduled' ? session.kickoffAt : '',
+  );
+  const checkinPhase = getCheckinPhase(session.status, countdown);
+  const isRegistrationClosed =
+    session.status === 'unscheduled' || isCheckinClosedPhase(checkinPhase);
+  const registrationClosedMessage =
+    session.status === 'unscheduled'
+      ? 'Jadwal mabar belum dibuka oleh admin.'
+      : checkinPhase === 'finished'
+        ? 'Pertandingan sudah selesai. Pendaftaran sesi ini sudah ditutup.'
+        : checkinPhase === 'live'
+          ? 'Pertandingan sedang berlangsung (Auto-Play Live). Pendaftaran baru sudah ditutup.'
+          : 'Batas waktu pendaftaran & Check-In sudah ditutup otomatis (sisa waktu ≤ 04:00).';
+
+  useEffect(() => {
+    let active = true;
+    const refreshSlots = async () => {
+      const rows = await fetchSessionSlotOccupancy(session.id);
+      if (active) setSlotOccupancy(rows);
+    };
+    void refreshSlots();
+    const unsub = subscribeStore(() => {
+      void refreshSlots();
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [session.id]);
 
   // Kunci scroll halaman belakang selama modal terbuka di HP/laptop
   useEffect(() => {
@@ -163,7 +204,8 @@ export function QrisPaymentModal({
       whatsapp: whatsapp.replace(/[^\d+]/g, ''),
       jerseyNumber: parsedJersey,
       preferredTeam,
-      preferredRole,
+      preferredRole: 'inti',
+      preferredSlot: preferredSlot ?? undefined,
       basePrice: session.basePrice,
       uniqueCode: isFree ? 0 : uniqueCode,
       totalAmount: isFree ? 0 : session.basePrice + uniqueCode,
@@ -181,8 +223,29 @@ export function QrisPaymentModal({
       setFormError('Nama panggilan minimal 2 huruf.');
       return;
     }
+    if (isRegistrationClosed) {
+      setFormError(registrationClosedMessage);
+      return;
+    }
     if (cleanedDigits.length < 9) {
       setFormError('Nomor WhatsApp tidak valid (minimal 9 digit).');
+      return;
+    }
+    if (preferredSlot === null || preferredSlot === 0) {
+      setFormError('Klik salah satu posisi kosong pada formasi lapangan 1-3-2-1.');
+      return;
+    }
+    const takenSlot = slotOccupancy.find(
+      (item) =>
+        item.preferredTeam === preferredTeam &&
+        item.preferredSlot === preferredSlot,
+    );
+    if (takenSlot) {
+      setFormError(
+        takenSlot.status === 'approved'
+          ? 'Posisi ini baru saja terisi pemain lain. Pilih posisi kosong lain.'
+          : 'Posisi ini sedang dipesan pendaftar lain. Pilih posisi kosong lain.',
+      );
       return;
     }
 
@@ -202,6 +265,11 @@ export function QrisPaymentModal({
   };
 
   const handleConfirmPaid = () => {
+    if (isRegistrationClosed) {
+      setFormError(registrationClosedMessage);
+      setStep('form');
+      return;
+    }
     const code = draftTicketCode || `SHB-${generateRoomCode(4)}`;
     const uniq = draftUniqueCode || Math.floor(101 + Math.random() * 898);
     onTicketCreated(buildTicket(code, uniq, 'pending_acc'));
@@ -498,7 +566,7 @@ export function QrisPaymentModal({
                     className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-orange-500 py-3 text-sm font-black text-white shadow-lg shadow-orange-500/20 transition hover:bg-orange-400"
                   >
                     <Play className="h-4 w-4 fill-current" />
-                    <span>Masuk Room {session.roomCode}</span>
+                    <span>Masuk ke Check-In</span>
                   </Link>
                 )}
 
@@ -603,64 +671,25 @@ export function QrisPaymentModal({
                   </div>
                 </div>
 
-                <div>
-                  <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-300">
-                    <Shield className="h-3.5 w-3.5 text-orange-400" />
-                    <span>Pilih Tim</span>
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setPreferredTeam('A')}
-                      className={`min-h-[44px] truncate rounded-xl border px-3 py-2 text-xs font-extrabold transition ${
-                        preferredTeam === 'A'
-                          ? 'border-orange-400 bg-orange-500/20 text-orange-200'
-                          : 'border-slate-700 bg-[#0b0f17] text-slate-300'
-                      }`}
-                    >
-                      {session.teamAName}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPreferredTeam('B')}
-                      className={`min-h-[44px] truncate rounded-xl border px-3 py-2 text-xs font-extrabold transition ${
-                        preferredTeam === 'B'
-                          ? 'border-sky-400 bg-sky-500/20 text-sky-200'
-                          : 'border-slate-700 bg-[#0b0f17] text-slate-300'
-                      }`}
-                    >
-                      {session.teamBName}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold text-slate-300">
-                    Posisi / Peran
-                  </label>
-                  <div className="grid grid-cols-3 gap-2">
-                    {(
-                      [
-                        { id: 'inti', label: 'Inti' },
-                        { id: 'kiper', label: 'Kiper' },
-                        { id: 'cadangan', label: 'Cadangan' },
-                      ] as const
-                    ).map((role) => (
-                      <button
-                        key={role.id}
-                        type="button"
-                        onClick={() => setPreferredRole(role.id)}
-                        className={`min-h-[42px] rounded-xl border px-2 py-2 text-xs font-bold transition ${
-                          preferredRole === role.id
-                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                            : 'border-slate-700 bg-[#0b0f17] text-slate-300'
-                        }`}
-                      >
-                        {role.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <FormationPitchPicker
+                  teamAName={session.teamAName}
+                  teamBName={session.teamBName}
+                  selectedTeam={preferredTeam}
+                  selectedSlot={preferredSlot}
+                  occupancy={slotOccupancy}
+                  disabled={isRegistrationClosed}
+                  onTeamTabChange={(team) => {
+                    setPreferredTeam(team);
+                    setPreferredSlot(null);
+                    setFormError('');
+                  }}
+                  onSelectSlot={(team, slot) => {
+                    setPreferredTeam(team);
+                    setPreferredSlot(slot);
+                    setPreferredRole(slot === 0 ? 'kiper' : 'inti');
+                    setFormError('');
+                  }}
+                />
               </form>
             ) : (
               renderQrisCard(draftTotalAmount, draftTicketCode)

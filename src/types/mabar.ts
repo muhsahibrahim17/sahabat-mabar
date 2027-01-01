@@ -35,6 +35,20 @@ export type SessionStatus =
   | 'playing'
   | 'finished';
 
+export interface GoalScorerRecord {
+  team: 'A' | 'B';
+  name: string;
+  jerseyNumber: number;
+  goals: number;
+  ownGoals?: number;
+}
+
+export interface AdBannerConfig {
+  mainText: string;
+  subText: string;
+  logoUrl?: string;
+}
+
 export interface MabarSession {
   id: string;
   gameId: GameId;
@@ -51,6 +65,10 @@ export interface MabarSession {
   scoreA?: number;
   scoreB?: number;
   refereeNote?: string;
+  goalScorers?: GoalScorerRecord[];
+  adBannerMain?: string;
+  adBannerSub?: string;
+  adBannerLogoUrl?: string;
   updatedAt?: string;
 }
 
@@ -64,7 +82,8 @@ export interface ParticipantTicket {
   whatsapp: string;
   jerseyNumber: number;
   preferredTeam: 'A' | 'B';
-  preferredRole: 'inti' | 'kiper' | 'cadangan';
+  preferredRole: 'inti' | 'kiper';
+  preferredSlot?: number;
   basePrice: number;
   uniqueCode: number;
   totalAmount: number;

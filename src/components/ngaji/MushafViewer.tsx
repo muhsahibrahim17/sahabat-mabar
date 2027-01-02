@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
+  AlertCircle,
   Bookmark,
   BookOpen,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Edit3,
   FileImage,
   FileText,
   Languages,
@@ -12,9 +15,17 @@ import {
   Moon,
   RotateCcw,
   Sun,
+  Trash2,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { GREEN_TAHSIN_TAGS, RED_TAHSIN_TAGS } from '../../lib/ngajiAyahNotes';
+import type {
+  NgajiAyahAnnotation,
+  NgajiAyahAnnotationColor,
+  SaveAyahAnnotationInput,
+} from '../../lib/ngajiAyahNotes';
 
 export interface MushafViewerProps {
   page: number;
@@ -22,6 +33,10 @@ export interface MushafViewerProps {
   onChangePage: (nextPage: number) => void;
   onSetBookmark?: (bookmarkLabel: string) => void;
   bookmarkLabel?: string;
+  ayahAnnotations?: NgajiAyahAnnotation[];
+  canAnnotate?: boolean;
+  onSaveAyahAnnotation?: (input: SaveAyahAnnotationInput) => Promise<void> | void;
+  onDeleteAyahAnnotation?: (annotationId: string) => Promise<void> | void;
 }
 
 interface QuranAyah {
@@ -175,6 +190,10 @@ export function MushafViewer({
   onChangePage,
   onSetBookmark,
   bookmarkLabel,
+  ayahAnnotations = [],
+  canAnnotate = false,
+  onSaveAyahAnnotation,
+  onDeleteAyahAnnotation,
 }: MushafViewerProps) {
   const targetPage = clampPage(page);
   const [choice, setChoice] = useState<QuranViewChoice>(readStoredChoice);
@@ -198,6 +217,118 @@ export function MushafViewer({
   const showTranslation = choice === 'terjemahan';
   const isImageMode = choice === 'mushaf15';
   const isCream = theme === 'cream';
+
+  const [selectedAyah, setSelectedAyah] = useState<{
+    surahNumber: number;
+    ayahNumber: number;
+    surahName: string;
+    pageNumber: number;
+  } | null>(null);
+  const [draftColor, setDraftColor] = useState<NgajiAyahAnnotationColor>('red');
+  const [draftTags, setDraftTags] = useState<string[]>([]);
+  const [draftNote, setDraftNote] = useState('');
+  const [savingAnnotation, setSavingAnnotation] = useState(false);
+  const [annotationError, setAnnotationError] = useState('');
+
+  const annotationMap = useMemo(() => {
+    const map = new Map<string, NgajiAyahAnnotation>();
+    ayahAnnotations.forEach((ann) => {
+      map.set(`${ann.surahNumber}:${ann.ayahNumber}`, ann);
+    });
+    return map;
+  }, [ayahAnnotations]);
+
+  const pageAnnotations = useMemo(
+    () =>
+      ayahAnnotations
+        .filter((ann) => ann.pageNumber === viewPage)
+        .slice()
+        .sort((a, b) =>
+          a.surahNumber !== b.surahNumber
+            ? a.surahNumber - b.surahNumber
+            : a.ayahNumber - b.ayahNumber,
+        ),
+    [ayahAnnotations, viewPage],
+  );
+
+  useEffect(() => {
+    setSelectedAyah(null);
+    setAnnotationError('');
+  }, [viewPage]);
+
+  const openAyahPanel = useCallback(
+    (surahNumber: number, ayahNumber: number, surahName: string) => {
+      const existing = annotationMap.get(`${surahNumber}:${ayahNumber}`);
+      if (!canAnnotate && !existing) return;
+      setSelectedAyah({
+        surahNumber,
+        ayahNumber,
+        surahName,
+        pageNumber: existing?.pageNumber ?? viewPage,
+      });
+      setDraftColor(existing?.color ?? 'red');
+      setDraftTags(existing?.tags ?? []);
+      setDraftNote(existing?.note ?? '');
+      setAnnotationError('');
+    },
+    [annotationMap, canAnnotate, viewPage],
+  );
+
+  const selectedAnnotation = selectedAyah
+    ? (annotationMap.get(`${selectedAyah.surahNumber}:${selectedAyah.ayahNumber}`) ?? null)
+    : null;
+
+  const toggleDraftTag = (tag: string) => {
+    setDraftTags((prev) =>
+      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag],
+    );
+  };
+
+  const handleSaveAnnotation = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!canAnnotate || !onSaveAyahAnnotation || !selectedAyah) return;
+    const trimmed = draftNote.trim();
+    if (!trimmed && draftTags.length === 0) {
+      setAnnotationError('Pilih minimal 1 tag atau tulis catatan singkat.');
+      return;
+    }
+    setSavingAnnotation(true);
+    setAnnotationError('');
+    try {
+      await onSaveAyahAnnotation({
+        pageNumber: selectedAyah.pageNumber,
+        surahNumber: selectedAyah.surahNumber,
+        ayahNumber: selectedAyah.ayahNumber,
+        surahName: selectedAyah.surahName,
+        color: draftColor,
+        tags: draftTags,
+        note: trimmed,
+      });
+      setSelectedAyah(null);
+    } catch (err) {
+      setAnnotationError(
+        err instanceof Error ? err.message : 'Gagal menyimpan catatan ayat.',
+      );
+    } finally {
+      setSavingAnnotation(false);
+    }
+  };
+
+  const handleDeleteAnnotation = async () => {
+    if (!canAnnotate || !onDeleteAyahAnnotation || !selectedAnnotation) return;
+    setSavingAnnotation(true);
+    setAnnotationError('');
+    try {
+      await onDeleteAyahAnnotation(selectedAnnotation.id);
+      setSelectedAyah(null);
+    } catch (err) {
+      setAnnotationError(
+        err instanceof Error ? err.message : 'Gagal menghapus catatan ayat.',
+      );
+    } finally {
+      setSavingAnnotation(false);
+    }
+  };
 
   useEffect(() => {
     ensureArabicFont();
@@ -681,13 +812,106 @@ export function MushafViewer({
                         group.surahNumber,
                         ayah.numberInSurah,
                       );
+                      const ann = annotationMap.get(
+                        `${group.surahNumber}:${ayah.numberInSurah}`,
+                      );
+                      const isRed = ann?.color === 'red';
                       return (
                         <div
                           key={ayah.number}
-                          className={`border-b pb-3 last:border-b-0 ${
-                            isCream ? 'border-[#e6d5b8]' : 'border-slate-800'
+                          className={`rounded-xl border-b px-2.5 py-2.5 last:border-b-0 transition ${
+                            ann
+                              ? isRed
+                                ? isCream
+                                  ? 'border-rose-300 bg-rose-50/90'
+                                  : 'border-rose-500/40 bg-rose-950/35'
+                                : isCream
+                                  ? 'border-emerald-300 bg-emerald-50/90'
+                                  : 'border-emerald-500/40 bg-emerald-950/35'
+                              : isCream
+                                ? 'border-[#e6d5b8]'
+                                : 'border-slate-800'
                           }`}
                         >
+                          {(ann || canAnnotate) && (
+                            <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
+                              {ann ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openAyahPanel(
+                                      group.surahNumber,
+                                      ayah.numberInSurah,
+                                      group.englishName,
+                                    )
+                                  }
+                                  className={`flex max-w-full flex-1 flex-wrap items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-[11px] font-semibold transition ${
+                                    isRed
+                                      ? isCream
+                                        ? 'border-rose-300 bg-rose-100 text-rose-900 hover:bg-rose-200/80'
+                                        : 'border-rose-400/50 bg-rose-500/20 text-rose-100 hover:bg-rose-500/30'
+                                      : isCream
+                                        ? 'border-emerald-300 bg-emerald-100 text-emerald-900 hover:bg-emerald-200/80'
+                                        : 'border-emerald-400/50 bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/30'
+                                  }`}
+                                >
+                                  {isRed ? (
+                                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+                                  ) : (
+                                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                                  )}
+                                  <span className="font-extrabold">
+                                    {isRed ? 'Koreksi' : 'Bagus'}
+                                  </span>
+                                  {ann.tags.map((tag) => (
+                                    <span
+                                      key={tag}
+                                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                        isRed
+                                          ? isCream
+                                            ? 'bg-rose-200 text-rose-900'
+                                            : 'bg-rose-500/35 text-rose-50'
+                                          : isCream
+                                            ? 'bg-emerald-200 text-emerald-900'
+                                            : 'bg-emerald-500/35 text-emerald-50'
+                                      }`}
+                                    >
+                                      {tag}
+                                    </span>
+                                  ))}
+                                  {ann.note && (
+                                    <span className="break-words font-medium opacity-95">
+                                      {ann.note}
+                                    </span>
+                                  )}
+                                </button>
+                              ) : (
+                                <span className="text-[10px] font-semibold opacity-55">
+                                  Ayat {ayah.numberInSurah}
+                                </span>
+                              )}
+                              {canAnnotate && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openAyahPanel(
+                                      group.surahNumber,
+                                      ayah.numberInSurah,
+                                      group.englishName,
+                                    )
+                                  }
+                                  className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold transition ${
+                                    isCream
+                                      ? 'border-[#d8c4a0] bg-white/80 text-[#5c4a2e] hover:border-emerald-500'
+                                      : 'border-slate-700 bg-slate-900/80 text-slate-200 hover:border-emerald-400'
+                                  }`}
+                                >
+                                  <Edit3 className="h-3 w-3" />
+                                  <span>{ann ? 'Edit' : 'Tandai'}</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
                           {parsed.showBasmalah && (
                             <p
                               dir="rtl"
@@ -759,8 +983,55 @@ export function MushafViewer({
                           group.surahNumber,
                           ayah.numberInSurah,
                         );
+                        const ann = annotationMap.get(
+                          `${group.surahNumber}:${ayah.numberInSurah}`,
+                        );
+                        const isRed = ann?.color === 'red';
+                        const isInteractive = canAnnotate || Boolean(ann);
+                        const hlClass = ann
+                          ? isRed
+                            ? isCream
+                              ? 'bg-rose-200/80 ring-1 ring-rose-400/70'
+                              : 'bg-rose-500/25 ring-1 ring-rose-400/60'
+                            : isCream
+                              ? 'bg-emerald-200/80 ring-1 ring-emerald-500/60'
+                              : 'bg-emerald-500/25 ring-1 ring-emerald-400/60'
+                          : '';
                         return (
-                          <span key={ayah.number}>
+                          <span
+                            key={ayah.number}
+                            onClick={
+                              isInteractive
+                                ? () =>
+                                    openAyahPanel(
+                                      group.surahNumber,
+                                      ayah.numberInSurah,
+                                      group.englishName,
+                                    )
+                                : undefined
+                            }
+                            title={
+                              ann
+                                ? `${isRed ? 'Koreksi' : 'Bagus'}: ${[...ann.tags, ann.note].filter(Boolean).join(' - ')}`
+                                : canAnnotate
+                                  ? 'Ketuk untuk memberi catatan tajwid/tahsin'
+                                  : undefined
+                            }
+                            className={`rounded-md transition ${
+                              isInteractive ? 'cursor-pointer hover:ring-1 hover:ring-amber-400/80' : ''
+                            } ${ann ? `px-1 py-0.5 ${hlClass}` : ''}`}
+                          >
+                            {ann && (
+                              <span
+                                dir="ltr"
+                                style={{ fontFamily: 'system-ui, -apple-system, sans-serif' }}
+                                className={`ml-1 inline-flex -translate-y-2.5 items-center gap-0.5 rounded px-1.5 py-0.5 align-middle text-[10px] font-extrabold leading-none text-white shadow-sm ${
+                                  isRed ? 'bg-rose-600' : 'bg-emerald-600'
+                                }`}
+                              >
+                                {ann.tags[0] ?? (isRed ? 'Koreksi' : 'Bagus')}
+                              </span>
+                            )}
                             {parsed.body}{' '}
                             <span className="mx-0.5 text-[0.72em] font-bold text-emerald-600">
                               ﴿{toArabicDigits(ayah.numberInSurah)}﴾
@@ -786,6 +1057,261 @@ export function MushafViewer({
           </div>
         )}
       </div>
+
+      {/* Ringkasan catatan tajwid/tahsin halaman ini (tampil di Utsmani, +Arti, maupun 15 Baris) */}
+      {(pageAnnotations.length > 0 || (canAnnotate && !isImageMode)) && (
+        <div
+          className={`border-t px-3 py-2.5 text-xs ${
+            isCream
+              ? 'border-[#e6d5b8] bg-[#f7efe0] text-[#4a3c28]'
+              : 'border-slate-800 bg-[#0d1417] text-slate-200'
+          }`}
+        >
+          {pageAnnotations.length === 0 ? (
+            <p className="text-[11px] opacity-80">
+              Ketuk salah satu ayat di atas untuk memberi tanda{' '}
+              <strong className="text-rose-500">Merah (Koreksi)</strong> atau{' '}
+              <strong className="text-emerald-600">Hijau (Bagus)</strong> yang langsung
+              tampil di layar semua santri.
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-extrabold">
+                  Catatan Tajwid / Tahsin Hal. {viewPage} ({pageAnnotations.length} ayat)
+                </span>
+                {isImageMode && (
+                  <button
+                    type="button"
+                    onClick={() => setChoice('utsmani')}
+                    className="rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-500"
+                  >
+                    Lihat di atas ayat (Utsmani)
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {pageAnnotations.map((ann) => {
+                  const isRed = ann.color === 'red';
+                  return (
+                    <button
+                      key={ann.id}
+                      type="button"
+                      onClick={() =>
+                        openAyahPanel(ann.surahNumber, ann.ayahNumber, ann.surahName)
+                      }
+                      className={`inline-flex max-w-full items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-bold transition ${
+                        isRed
+                          ? isCream
+                            ? 'border-rose-300 bg-rose-100 text-rose-900 hover:bg-rose-200'
+                            : 'border-rose-400/50 bg-rose-500/20 text-rose-100 hover:bg-rose-500/30'
+                          : isCream
+                            ? 'border-emerald-300 bg-emerald-100 text-emerald-900 hover:bg-emerald-200'
+                            : 'border-emerald-400/50 bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/30'
+                      }`}
+                    >
+                      {isRed ? (
+                        <AlertCircle className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="h-3 w-3 shrink-0" />
+                      )}
+                      <span>
+                        {ann.surahName || `Surah ${ann.surahNumber}`}:{ann.ayahNumber}
+                      </span>
+                      {ann.tags[0] && <span className="opacity-80">&bull; {ann.tags[0]}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Modal Editor / Pembaca Catatan Ayat */}
+      {selectedAyah && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+          onClick={() => setSelectedAyah(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0e1518] p-4 text-slate-100 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+                  Catatan Tajwid / Tahsin &bull; Hal. {selectedAyah.pageNumber}
+                </p>
+                <h4 className="text-sm font-black text-white">
+                  QS. {selectedAyah.surahName || selectedAyah.surahNumber}:
+                  {selectedAyah.ayahNumber}
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedAyah(null)}
+                aria-label="Tutup catatan"
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-700 text-slate-300 hover:border-slate-500 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {canAnnotate ? (
+              <form onSubmit={(e) => void handleSaveAnnotation(e)} className="mt-3 space-y-3">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftColor('red');
+                      setDraftTags([]);
+                    }}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-extrabold transition ${
+                      draftColor === 'red'
+                        ? 'border-rose-400 bg-rose-500/25 text-rose-100'
+                        : 'border-slate-700 bg-[#0b1012] text-slate-400 hover:border-rose-500/50'
+                    }`}
+                  >
+                    <AlertCircle className="h-4 w-4" />
+                    <span>Merah (Koreksi)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftColor('green');
+                      setDraftTags([]);
+                    }}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-extrabold transition ${
+                      draftColor === 'green'
+                        ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100'
+                        : 'border-slate-700 bg-[#0b1012] text-slate-400 hover:border-emerald-500/50'
+                    }`}
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>Hijau (Bagus)</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {(draftColor === 'red' ? RED_TAHSIN_TAGS : GREEN_TAHSIN_TAGS).map((tag) => {
+                    const active = draftTags.includes(tag);
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => toggleDraftTag(tag)}
+                        className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${
+                          active
+                            ? draftColor === 'red'
+                              ? 'border-rose-400 bg-rose-500/30 text-rose-100'
+                              : 'border-emerald-400 bg-emerald-500/30 text-emerald-100'
+                            : 'border-slate-700 bg-[#0b1012] text-slate-400 hover:border-slate-500'
+                        }`}
+                      >
+                        {tag}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <textarea
+                  rows={3}
+                  maxLength={400}
+                  value={draftNote}
+                  onChange={(e) => setDraftNote(e.target.value)}
+                  placeholder={
+                    draftColor === 'red'
+                      ? 'Contoh: Mad jaiz munfashil dipanjangkan 4-5 harakat, ulangi dari awal ayat.'
+                      : 'Contoh: Makhraj & ghunnah sudah tepat, pertahankan!'
+                  }
+                  className="w-full resize-none rounded-xl border border-slate-700 bg-[#0b1012] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
+                />
+
+                {annotationError && (
+                  <p className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-rose-200">
+                    {annotationError}
+                  </p>
+                )}
+
+                <div className="flex items-center justify-between gap-2">
+                  {selectedAnnotation ? (
+                    <button
+                      type="button"
+                      disabled={savingAnnotation}
+                      onClick={() => void handleDeleteAnnotation()}
+                      className="inline-flex items-center gap-1 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-xs font-bold text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Hapus</span>
+                    </button>
+                  ) : (
+                    <span className="text-[10px] text-slate-400">
+                      Tampil ke semua santri di sesi ini
+                    </span>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={savingAnnotation}
+                    className={`rounded-xl px-4 py-2 text-xs font-extrabold text-slate-950 disabled:opacity-50 ${
+                      draftColor === 'red'
+                        ? 'bg-rose-400 hover:bg-rose-300'
+                        : 'bg-emerald-400 hover:bg-emerald-300'
+                    }`}
+                  >
+                    {savingAnnotation ? 'Menyimpan...' : 'Simpan Tanda'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              selectedAnnotation && (
+                <div
+                  className={`mt-3 rounded-xl border p-3 ${
+                    selectedAnnotation.color === 'red'
+                      ? 'border-rose-500/40 bg-rose-500/15 text-rose-100'
+                      : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-extrabold">
+                    {selectedAnnotation.color === 'red' ? (
+                      <AlertCircle className="h-4 w-4 text-rose-400" />
+                    ) : (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                    )}
+                    <span>
+                      {selectedAnnotation.color === 'red'
+                        ? 'Perlu Koreksi (Merah)'
+                        : 'Bacaan Bagus (Hijau)'}
+                    </span>
+                  </div>
+                  {selectedAnnotation.tags.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {selectedAnnotation.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            selectedAnnotation.color === 'red'
+                              ? 'bg-rose-500/30 text-rose-50'
+                              : 'bg-emerald-500/30 text-emerald-50'
+                          }`}
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {selectedAnnotation.note && (
+                    <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed">
+                      {selectedAnnotation.note}
+                    </p>
+                  )}
+                </div>
+              )
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

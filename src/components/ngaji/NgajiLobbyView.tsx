@@ -36,7 +36,7 @@ import {
   Sparkles,
   Users,
   Volume2,
-  VolumeX, Eye, EyeOff } from 'lucide-react';
+  VolumeX, Eye, EyeOff, Flag } from 'lucide-react';
 import { Arena3DSurau } from '../lobby/Arena3DSurau';
 import { MushafViewer } from './MushafViewer';
 import { useAdminAuth } from '../../lib/adminAuth';
@@ -63,6 +63,9 @@ import type {
 } from '../../types/mabar';
 import { getNgajiSessionModeMeta, normalizeNgajiSessionType } from '../../lib/ngajiSessionModes';
 import { NgajiSessionModePanel } from './NgajiSessionModePanel';
+import { mapAyahAnnotationRow } from '../../lib/ngajiAyahNotes';
+import type { NgajiAyahAnnotation, SaveAyahAnnotationInput } from '../../lib/ngajiAyahNotes';
+import { NgajiFinishedSummary } from './NgajiFinishedSummary';
 
 interface NgajiLobbyViewProps {
   roomCode: string;
@@ -73,6 +76,7 @@ type ViewMode = '3d' | 'mushaf' | 'split' | '2d';
 type TimerStatus = 'idle' | 'running' | 'paused' | 'finished';
 
 interface NgajiLiveMeta {
+  status?: 'unscheduled' | 'open_registration' | 'checkin_10m' | 'playing' | 'finished';
   ngajiUstadzTicketCode?: string | null;
   ngajiCurrentPage?: number;
   ngajiTurnMode?: 'per_halaman' | 'per_ayat' | 'per_juz' | 'bebas';
@@ -171,6 +175,9 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
       return 1;
     }
   });
+  const [ayahAnnotations, setAyahAnnotations] = useState<NgajiAyahAnnotation[]>([]);
+  const [confirmEndOpen, setConfirmEndOpen] = useState(false);
+  const [endingSession, setEndingSession] = useState(false);
 
   // Gabungkan session dari store + override live kolom migrasi 008
   const effectiveUstadzTicketCode =
@@ -184,6 +191,8 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
   const effectiveCurrentPage =
     liveMeta.ngajiCurrentPage ?? session.ngajiCurrentPage ?? 1;
   const effectiveRound = liveMeta.ngajiRound ?? session.ngajiRound ?? 1;
+  const effectiveSessionStatus = liveMeta.status ?? session.status;
+  const isSessionFinished = effectiveSessionStatus === 'finished';
   const effectiveBookmark =
     liveMeta.ngajiBookmark !== undefined
       ? liveMeta.ngajiBookmark
@@ -231,6 +240,48 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     };
   }, [roomCode]);
 
+  // Sinkron catatan merah/hijau di atas ayat (migrasi 010)
+  useEffect(() => {
+    if (!supabase || !session.id) return;
+    const client = supabase;
+    let cancelled = false;
+
+    const loadAnnotations = async () => {
+      const { data, error } = await client
+        .from('ngaji_ayah_annotations')
+        .select('*')
+        .eq('session_id', session.id);
+      if (cancelled || error) return;
+      setAyahAnnotations(
+        (data ?? []).map((row) =>
+          mapAyahAnnotationRow(row as Record<string, unknown>),
+        ),
+      );
+    };
+
+    void loadAnnotations();
+    const channel = client
+      .channel(`ngaji-ayah-notes-${session.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'ngaji_ayah_annotations',
+          filter: `session_id=eq.${session.id}`,
+        },
+        () => {
+          void loadAnnotations();
+        },
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      void client.removeChannel(channel);
+    };
+  }, [session.id]);
+
   // Sinkron langsung kolom baru migrasi 008 (aman fallback jika migrasi 008 belum dijalankan)
   useEffect(() => {
     if (!supabase || !session.id) return;
@@ -239,6 +290,14 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     const applyRow = (row: Record<string, unknown>) => {
       if (cancelled) return;
       setLiveMeta({
+        status:
+          row.status === 'unscheduled' ||
+          row.status === 'open_registration' ||
+          row.status === 'checkin_10m' ||
+          row.status === 'playing' ||
+          row.status === 'finished'
+            ? row.status
+            : undefined,
         ngajiUstadzTicketCode:
           (row.ngaji_ustadz_ticket_code as string | null | undefined) ?? null,
         ngajiCurrentPage:
@@ -293,7 +352,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
       const { data, error } = await supabase!
         .from('sessions')
         .select(
-          'ngaji_ustadz_ticket_code,ngaji_current_page,ngaji_turn_mode,ngaji_auto_advance_page,ngaji_duration_minutes,ngaji_timer_status,ngaji_timer_started_at,ngaji_timer_remaining_sec,ngaji_current_ticket_code,ngaji_round,ngaji_bookmark',
+          'status,ngaji_ustadz_ticket_code,ngaji_current_page,ngaji_turn_mode,ngaji_auto_advance_page,ngaji_duration_minutes,ngaji_timer_status,ngaji_timer_started_at,ngaji_timer_remaining_sec,ngaji_current_ticket_code,ngaji_round,ngaji_bookmark',
         )
         .eq('id', session.id)
         .maybeSingle();
@@ -461,14 +520,14 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
   const isUstadzRole = isAdmin || isDesignatedUstadz;
   const canJoinAudio = isAdmin || hasApprovedAccess;
   const isMyTurn = Boolean(
-    !isUstadzRole && !isKajianMode && myTicket && activeReader?.ticketCode === myTicket.ticketCode,
+    !isUstadzRole && !isKajianMode && !isSessionFinished && myTicket && activeReader?.ticketCode === myTicket.ticketCode,
   );
   const canCheckIn = Boolean(
     hasApprovedAccess &&
       myTicket &&
       !myTicket.checkedInAt &&
-      session.status !== 'unscheduled' &&
-      session.status !== 'finished',
+      effectiveSessionStatus !== 'unscheduled' &&
+      effectiveSessionStatus !== 'finished',
   );
 
   // Hitung sisa timer keseluruhan yang ditentukan Ustadz
@@ -992,6 +1051,94 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     showToast(`Mic pindah ke ${getAnonLabel(ticketCode, t?.participantGender, false)}.`);
   };
 
+  const handleSaveAyahAnnotation = async (input: SaveAyahAnnotationInput) => {
+    if (!isUstadzRole) return;
+    if (!supabase) {
+      showToast('Login online diperlukan untuk menyimpan catatan ayat.');
+      throw new Error('Koneksi Supabase belum aktif.');
+    }
+    const { data, error } = await supabase.rpc('ngaji_upsert_ayah_annotation', {
+      p_session_id: session.id,
+      p_page_number: input.pageNumber,
+      p_surah_number: input.surahNumber,
+      p_ayah_number: input.ayahNumber,
+      p_surah_name: input.surahName,
+      p_color: input.color,
+      p_tags: input.tags,
+      p_note: input.note,
+    });
+    if (error) {
+      if (/ngaji_upsert_ayah_annotation|does not exist|schema cache/i.test(error.message)) {
+        throw new Error('Jalankan SQL 010_ngaji_end_and_ayah_notes.sql di Supabase terlebih dahulu.');
+      }
+      throw new Error(error.message || 'Gagal menyimpan catatan ayat.');
+    }
+    if (data) {
+      const saved = mapAyahAnnotationRow(data as Record<string, unknown>);
+      setAyahAnnotations((prev) => [
+        ...prev.filter(
+          (item) =>
+            !(item.surahNumber === saved.surahNumber && item.ayahNumber === saved.ayahNumber),
+        ),
+        saved,
+      ]);
+    }
+    showToast(
+      input.color === 'red'
+        ? `Tanda koreksi (merah) disimpan di QS. ${input.surahName || input.surahNumber}:${input.ayahNumber}.`
+        : `Tanda bagus (hijau) disimpan di QS. ${input.surahName || input.surahNumber}:${input.ayahNumber}.`,
+    );
+  };
+
+  const handleDeleteAyahAnnotation = async (annotationId: string) => {
+    if (!isUstadzRole || !supabase) return;
+    const { error } = await supabase.rpc('ngaji_delete_ayah_annotation', {
+      p_annotation_id: annotationId,
+    });
+    if (error) {
+      throw new Error(error.message || 'Gagal menghapus catatan ayat.');
+    }
+    setAyahAnnotations((prev) => prev.filter((item) => item.id !== annotationId));
+    showToast('Tanda catatan ayat dihapus.');
+  };
+
+  const handleEndSession = async () => {
+    if (!isUstadzRole || endingSession) return;
+    setEndingSession(true);
+    try {
+      if (!supabase) {
+        showToast('Login online diperlukan untuk mengakhiri sesi.');
+        return;
+      }
+      const { error } = await supabase.rpc('ngaji_moderator_end_session', {
+        p_session_id: session.id,
+        p_current_page: Math.min(604, Math.max(1, effectiveCurrentPage)),
+        p_bookmark: effectiveBookmark || null,
+      });
+      if (error) {
+        if (/ngaji_moderator_end_session|does not exist|schema cache/i.test(error.message)) {
+          showToast('Jalankan SQL 010_ngaji_end_and_ayah_notes.sql di Supabase terlebih dahulu.');
+        } else {
+          showToast(error.message || 'Gagal mengakhiri sesi.');
+        }
+        return;
+      }
+      setLiveMeta((prev) => ({
+        ...prev,
+        status: 'finished',
+        ngajiCurrentTicketCode: null,
+        ngajiTimerStatus: 'finished',
+        ngajiTimerStartedAt: null,
+        ngajiTimerRemainingSec: 0,
+      }));
+      void syncNgajiVoiceTurn(session.roomCode, null, undefined, effectiveSessionType);
+      setConfirmEndOpen(false);
+      showToast('Sesi diakhiri. Ringkasan sesi ditampilkan.');
+    } finally {
+      setEndingSession(false);
+    }
+  };
+
   const handleTimerStart = () => {
     if (!isUstadzRole) return;
     const baseSec =
@@ -1441,6 +1588,16 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
                 >
                   <RotateCcw className="h-3 w-3" />
                 </button>
+                {!isSessionFinished && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmEndOpen(true)}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-rose-500/50 bg-rose-500/15 px-2.5 text-[10px] font-extrabold text-rose-200 hover:bg-rose-500/25"
+                  >
+                    <Flag className="h-3 w-3" />
+                    <span>Akhiri Sesi</span>
+                  </button>
+                )}
               </>
             )}
 
@@ -1452,6 +1609,63 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
             )}
           </div>
         </div>
+
+        {isSessionFinished && (
+          <div className="mb-4">
+            <NgajiFinishedSummary
+              title={session.title}
+              sessionType={effectiveSessionType}
+              roomCode={session.roomCode}
+              lastPage={effectiveCurrentPage}
+              bookmarkLabel={effectiveBookmark}
+              round={effectiveRound}
+              participantCount={approvedQueue.length}
+              annotations={ayahAnnotations}
+              onBackToDashboard={() => window.location.assign('/')}
+            />
+          </div>
+        )}
+
+        {confirmEndOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+            onClick={() => !endingSession && setConfirmEndOpen(false)}
+          >
+            <div
+              className="w-full max-w-md rounded-2xl border border-rose-500/40 bg-[#0e1518] p-5 text-slate-100 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-2 text-rose-300">
+                <Flag className="h-5 w-5" />
+                <h3 className="text-base font-black text-white">Akhiri Sesi Mengaji?</h3>
+              </div>
+              <p className="mt-2 text-xs leading-relaxed text-slate-300">
+                Status sesi akan berubah menjadi <strong>Selesai</strong>, seluruh mikrofon
+                jamaah langsung terkunci, halaman terakhir (Hal. {effectiveCurrentPage}) &amp;
+                bookmark tersimpan, dan ringkasan sesi ditampilkan kepada semua peserta.
+              </p>
+              <div className="mt-4 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={endingSession}
+                  onClick={() => setConfirmEndOpen(false)}
+                  className="rounded-xl border border-slate-700 bg-[#0b1012] px-4 py-2 text-xs font-bold text-slate-200 hover:border-slate-500 disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={endingSession}
+                  onClick={() => void handleEndSession()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500 px-4 py-2 text-xs font-extrabold text-white hover:bg-rose-400 disabled:opacity-50"
+                >
+                  <Flag className="h-3.5 w-3.5" />
+                  <span>{endingSession ? 'Mengakhiri...' : 'Ya, Akhiri Sesi'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Grid Utama */}
         <div className="grid gap-4 lg:grid-cols-3">
@@ -1497,6 +1711,10 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
                       onChangePage={handleChangePage}
                       onSetBookmark={isUstadzRole ? handleSetBookmark : undefined}
                       bookmarkLabel={effectiveBookmark}
+                      ayahAnnotations={ayahAnnotations}
+                      canAnnotate={isUstadzRole && !isSessionFinished}
+                      onSaveAyahAnnotation={handleSaveAyahAnnotation}
+                      onDeleteAyahAnnotation={handleDeleteAyahAnnotation}
                     />
                   </div>
                   {isSetoranMode && hafalanHidden && (
@@ -1546,6 +1764,10 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
                     onChangePage={handleChangePage}
                     onSetBookmark={isUstadzRole ? handleSetBookmark : undefined}
                     bookmarkLabel={effectiveBookmark}
+                    ayahAnnotations={ayahAnnotations}
+                    canAnnotate={isUstadzRole && !isSessionFinished}
+                    onSaveAyahAnnotation={handleSaveAyahAnnotation}
+                    onDeleteAyahAnnotation={handleDeleteAyahAnnotation}
                   />
                 </div>
                 {isSetoranMode && hafalanHidden && (

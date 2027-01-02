@@ -121,7 +121,7 @@ export function DashboardPage() {
       return;
     }
     if (ngajiSession.status === 'finished') {
-      window.alert('Sesi mengaji ini sudah selesai.');
+      window.alert('Sesi mengaji sudah selesai — tunggu sesi selanjutnya.');
       return;
     }
     setIsNgajiModalOpen(true);
@@ -340,12 +340,40 @@ export function DashboardPage() {
               </button>
             </div>
           ) : (
+            <>
+            {ngajiSession.status === 'finished' && (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/35 bg-gradient-to-r from-[#10201d] to-[#111820] px-4 py-3 text-xs text-slate-200">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-emerald-200">
+                    Selesai
+                  </span>
+                  <span className="font-bold text-white">
+                    Sesi Halaqah Mengaji telah selesai — tunggu sesi selanjutnya.
+                  </span>
+                  {ngajiSession.ngajiBookmark && (
+                    <span className="text-[11px] text-amber-200">
+                      &bull; Bookmark terakhir: {ngajiSession.ngajiBookmark}
+                    </span>
+                  )}
+                </div>
+                {hasApprovedNgajiTicket && (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/room/${ngajiSession.roomCode}`)}
+                    className="rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-extrabold text-emerald-200 hover:bg-emerald-500/25"
+                  >
+                    Lihat Ringkasan &amp; Catatan
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
               {filteredGames.map((game) => {
                 const isNgajiCard = game.id === 'ngaji';
                 return (
+                  <div key={game.id} className="flex h-full flex-col">
                   <GameCard
-                    key={game.id}
                     game={game}
                     session={isNgajiCard ? ngajiSession : session}
                     hasApprovedTicket={
@@ -366,9 +394,16 @@ export function DashboardPage() {
                     }
                     onSelectLocked={(selected) => setLockedGame(selected)}
                   />
+                  {isNgajiCard && ngajiSession.status === 'finished' && (
+                    <div className="mt-2 rounded-xl border border-emerald-500/35 bg-[#101c1a] px-3 py-1.5 text-center text-[11px] font-bold text-emerald-200">
+                      Selesai &mdash; Tunggu sesi selanjutnya
+                    </div>
+                  )}
+                  </div>
                 );
               })}
             </div>
+            </>
           )}
         </section>
 

@@ -297,6 +297,11 @@ export async function handleNgajiTokenRequest(req, res) {
   const activeTicketCode = sessionRow.ngaji_current_ticket_code || null;
   const ustadzTicketCode = sessionRow.ngaji_ustadz_ticket_code || null;
 
+  if (sessionRow.status === 'finished') {
+    sendJson(res, 403, { error: 'Sesi mengaji sudah selesai. Tunggu sesi selanjutnya.' });
+    return;
+  }
+
   if (caller.isAdmin) {
     const identity = `ustadz:${caller.userId}`;
     const token = createParticipantToken({
@@ -492,6 +497,7 @@ export async function handleNgajiSyncTurnRequest(req, res) {
       ? rawSessionType
       : normalizeSessionType(sessionRow.ngaji_session_type);
   const isKajian = effectiveSessionType === 'kajian';
+  const isFinished = sessionRow.status === 'finished';
 
   const roomName = `ngaji-${roomCode}`;
   let listRes;
@@ -536,10 +542,12 @@ export async function handleNgajiSyncTurnRequest(req, res) {
     const identity = String(p?.identity || '');
     if (!identity.startsWith('jamaah:')) continue;
     const ticketCode = identity.slice('jamaah:'.length);
-    const shouldPublish = Boolean(
-      (effectiveUstadz && ticketCode === effectiveUstadz) ||
-        (!isKajian && effectiveActive && ticketCode === effectiveActive),
-    );
+    const shouldPublish = isFinished
+      ? false
+      : Boolean(
+          (effectiveUstadz && ticketCode === effectiveUstadz) ||
+            (!isKajian && effectiveActive && ticketCode === effectiveActive),
+        );
     const currentCanPublish = Boolean(
       p?.permission?.canPublish ?? p?.permission?.can_publish,
     );

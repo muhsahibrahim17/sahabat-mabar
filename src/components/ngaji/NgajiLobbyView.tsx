@@ -5,32 +5,45 @@ import {
   Room,
   RoomEvent,
   Track,
+  type AudioCaptureOptions,
   type Participant,
   type RemoteTrack,
 } from 'livekit-client';
 import {
   ArrowLeft,
   Bookmark,
+  BookOpen,
   Box,
   Check,
   CheckCircle2,
+  Clock,
+  Columns2,
   Copy,
   Heart,
   LayoutGrid,
   Lock,
   Mic,
   MicOff,
+  Pause,
+  Play,
+  Plus,
   Radio,
+  RotateCcw,
   Send,
   ShieldCheck,
   SkipForward,
+  Sliders,
+  Sparkles,
   Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { Arena3DSurau } from '../lobby/Arena3DSurau';
+import { MushafViewer } from './MushafViewer';
 import { useAdminAuth } from '../../lib/adminAuth';
+import { supabase } from '../../lib/supabase';
 import {
+  playTurnChime,
   requestNgajiVoiceToken,
   syncNgajiVoiceTurn,
 } from '../../lib/ngajiVoice';
@@ -41,10 +54,8 @@ import {
   loadMyNgajiTicket,
   loadNgajiSession,
   loadNgajiTickets,
-  saveSession,
   subscribeStore,
   subscribeStoreError,
-  updateNgajiTurnState,
 } from '../../lib/mabarStore';
 import type {
   LobbyChatMessage,
@@ -57,12 +68,50 @@ interface NgajiLobbyViewProps {
 }
 
 type VoiceStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
+type ViewMode = '3d' | 'mushaf' | 'split' | '2d';
+type TimerStatus = 'idle' | 'running' | 'paused' | 'finished';
+
+interface NgajiLiveMeta {
+  ngajiUstadzTicketCode?: string | null;
+  ngajiCurrentPage?: number;
+  ngajiTurnMode?: 'per_halaman' | 'per_ayat' | 'per_juz' | 'bebas';
+  ngajiAutoAdvancePage?: boolean;
+  ngajiDurationMinutes?: number | null;
+  ngajiTimerStatus?: TimerStatus;
+  ngajiTimerStartedAt?: string | null;
+  ngajiTimerRemainingSec?: number | null;
+  ngajiCurrentTicketCode?: string | null;
+  ngajiRound?: number;
+  ngajiBookmark?: string;
+}
+
+const STUDIO_PREF_KEY = 'sahabat_mabar_ngaji_studio_audio_v1';
+const VOL_PREF_KEY = 'sahabat_mabar_ngaji_volume_v1';
+
+function formatTimer(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildInitialViewMode(): ViewMode {
+  if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+    return 'split';
+  }
+  return 'mushaf';
+}
 
 export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
   const { auth: adminAuth } = useAdminAuth();
   const isAdmin = Boolean(adminAuth);
 
   const [session, setSession] = useState<MabarSession>(() => loadNgajiSession());
+  const [liveMeta, setLiveMeta] = useState<NgajiLiveMeta>({});
   const [tickets, setTickets] = useState<ParticipantTicket[]>(() =>
     loadNgajiTickets(),
   );
@@ -72,16 +121,20 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
   const [messages, setMessages] = useState<LobbyChatMessage[]>(() =>
     loadLobbyMessages(loadNgajiSession().roomCode),
   );
-  const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
+  const [viewMode, setViewMode] = useState<ViewMode>(buildInitialViewMode);
   const [chatInput, setChatInput] = useState('');
   const [copiedRoom, setCopiedRoom] = useState(false);
   const [toast, setToast] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [autoAdvanceLocal, setAutoAdvanceLocal] = useState(true);
+  const [showAudioPanel, setShowAudioPanel] = useState(false);
 
   // LiveKit audio state
   const roomRef = useRef<Room | null>(null);
   const audioContainerRef = useRef<HTMLDivElement | null>(null);
   const activeReaderRef = useRef<string | null>(null);
-  const userSelfMutedRef = useRef(false);
+  const ustadzTicketRef = useRef<string | null>(null);
+  const prevIsMyTurnRef = useRef(false);
 
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('idle');
   const [voiceError, setVoiceError] = useState('');
@@ -94,6 +147,56 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
   const [isUstadzSpeaking, setIsUstadzSpeaking] = useState(false);
   const [activeSpeakerLevel, setActiveSpeakerLevel] = useState(0);
   const [connectedCount, setConnectedCount] = useState(0);
+  const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedMicId, setSelectedMicId] = useState('');
+  const [studioMode, setStudioMode] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(STUDIO_PREF_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [volume, setVolume] = useState<number>(() => {
+    try {
+      const v = Number(window.localStorage.getItem(VOL_PREF_KEY));
+      return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 1;
+    } catch {
+      return 1;
+    }
+  });
+
+  // Gabungkan session dari store + override live kolom migrasi 008
+  const effectiveUstadzTicketCode =
+    liveMeta.ngajiUstadzTicketCode !== undefined
+      ? liveMeta.ngajiUstadzTicketCode
+      : (session.ngajiUstadzTicketCode ?? null);
+  const effectiveCurrentTicketCode =
+    liveMeta.ngajiCurrentTicketCode !== undefined
+      ? liveMeta.ngajiCurrentTicketCode
+      : (session.ngajiCurrentTicketCode ?? null);
+  const effectiveCurrentPage =
+    liveMeta.ngajiCurrentPage ?? session.ngajiCurrentPage ?? 1;
+  const effectiveRound = liveMeta.ngajiRound ?? session.ngajiRound ?? 1;
+  const effectiveBookmark =
+    liveMeta.ngajiBookmark !== undefined
+      ? liveMeta.ngajiBookmark
+      : (session.ngajiBookmark ?? '');
+  const effectiveDurationMin =
+    liveMeta.ngajiDurationMinutes !== undefined
+      ? liveMeta.ngajiDurationMinutes
+      : (session.ngajiDurationMinutes ?? 60);
+  const effectiveTimerStatus: TimerStatus =
+    liveMeta.ngajiTimerStatus ?? session.ngajiTimerStatus ?? 'idle';
+  const effectiveTimerStartedAt =
+    liveMeta.ngajiTimerStartedAt !== undefined
+      ? liveMeta.ngajiTimerStartedAt
+      : (session.ngajiTimerStartedAt ?? null);
+  const effectiveTimerRemainingSec =
+    liveMeta.ngajiTimerRemainingSec !== undefined
+      ? liveMeta.ngajiTimerRemainingSec
+      : (session.ngajiTimerRemainingSec ?? null);
+  const effectiveTurnMode =
+    liveMeta.ngajiTurnMode ?? session.ngajiTurnMode ?? 'per_halaman';
 
   useEffect(() => {
     const sync = () => {
@@ -117,6 +220,125 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     };
   }, [roomCode]);
 
+  // Sinkron langsung kolom baru migrasi 008 (aman fallback jika migrasi 008 belum dijalankan)
+  useEffect(() => {
+    if (!supabase || !session.id) return;
+    let cancelled = false;
+
+    const applyRow = (row: Record<string, unknown>) => {
+      if (cancelled) return;
+      setLiveMeta({
+        ngajiUstadzTicketCode:
+          (row.ngaji_ustadz_ticket_code as string | null | undefined) ?? null,
+        ngajiCurrentPage:
+          typeof row.ngaji_current_page === 'number'
+            ? row.ngaji_current_page
+            : undefined,
+        ngajiTurnMode:
+          row.ngaji_turn_mode === 'per_halaman' ||
+          row.ngaji_turn_mode === 'per_ayat' ||
+          row.ngaji_turn_mode === 'per_juz' ||
+          row.ngaji_turn_mode === 'bebas'
+            ? row.ngaji_turn_mode
+            : undefined,
+        ngajiAutoAdvancePage:
+          typeof row.ngaji_auto_advance_page === 'boolean'
+            ? row.ngaji_auto_advance_page
+            : undefined,
+        ngajiDurationMinutes:
+          row.ngaji_duration_minutes === null
+            ? null
+            : typeof row.ngaji_duration_minutes === 'number'
+              ? row.ngaji_duration_minutes
+              : undefined,
+        ngajiTimerStatus:
+          row.ngaji_timer_status === 'idle' ||
+          row.ngaji_timer_status === 'running' ||
+          row.ngaji_timer_status === 'paused' ||
+          row.ngaji_timer_status === 'finished'
+            ? row.ngaji_timer_status
+            : undefined,
+        ngajiTimerStartedAt:
+          (row.ngaji_timer_started_at as string | null | undefined) ?? null,
+        ngajiTimerRemainingSec:
+          row.ngaji_timer_remaining_sec === null
+            ? null
+            : typeof row.ngaji_timer_remaining_sec === 'number'
+              ? row.ngaji_timer_remaining_sec
+              : undefined,
+        ngajiCurrentTicketCode:
+          (row.ngaji_current_ticket_code as string | null | undefined) ?? null,
+        ngajiRound:
+          typeof row.ngaji_round === 'number' ? row.ngaji_round : undefined,
+        ngajiBookmark:
+          typeof row.ngaji_bookmark === 'string' ? row.ngaji_bookmark : undefined,
+      });
+      if (typeof row.ngaji_auto_advance_page === 'boolean') {
+        setAutoAdvanceLocal(row.ngaji_auto_advance_page);
+      }
+    };
+
+    const pull = async () => {
+      const { data, error } = await supabase!
+        .from('sessions')
+        .select(
+          'ngaji_ustadz_ticket_code,ngaji_current_page,ngaji_turn_mode,ngaji_auto_advance_page,ngaji_duration_minutes,ngaji_timer_status,ngaji_timer_started_at,ngaji_timer_remaining_sec,ngaji_current_ticket_code,ngaji_round,ngaji_bookmark',
+        )
+        .eq('id', session.id)
+        .maybeSingle();
+      if (!error && data) {
+        applyRow(data as Record<string, unknown>);
+      }
+    };
+    void pull();
+
+    const ch = supabase
+      .channel(`ngaji-live-meta-${session.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'sessions',
+          filter: `id=eq.${session.id}`,
+        },
+        (payload) => {
+          if (payload.new && typeof payload.new === 'object') {
+            applyRow(payload.new as Record<string, unknown>);
+          }
+        },
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      void supabase!.removeChannel(ch);
+    };
+  }, [session.id]);
+
+  // Tick timer sesi Ustadz per detik saat berjalan
+  useEffect(() => {
+    if (effectiveTimerStatus !== 'running') return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [effectiveTimerStatus]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STUDIO_PREF_KEY, studioMode ? '1' : '0');
+      window.localStorage.setItem(VOL_PREF_KEY, String(volume));
+    } catch {
+      // abaikan error storage
+    }
+    const container = audioContainerRef.current;
+    if (container) {
+      container.querySelectorAll('audio').forEach((el) => {
+        el.volume = volume;
+      });
+    }
+  }, [studioMode, volume]);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
@@ -139,6 +361,66 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
       });
   }, [tickets]);
 
+  // Penomoran anonim stabil berdasarkan waktu daftar (tidak berubah meski urutan baca diubah)
+  const anonLabelByTicket = useMemo(() => {
+    const map = new Map<string, string>();
+    const stable = approvedQueue
+      .slice()
+      .sort(
+        (a, b) =>
+          a.createdAt.localeCompare(b.createdAt) ||
+          a.ticketCode.localeCompare(b.ticketCode),
+      );
+    let ikhwanIdx = 0;
+    let akhwatIdx = 0;
+    for (const t of stable) {
+      if (effectiveUstadzTicketCode && t.ticketCode === effectiveUstadzTicketCode) {
+        map.set(t.ticketCode, 'Ustadz');
+        continue;
+      }
+      if (t.participantGender === 'P') {
+        akhwatIdx += 1;
+        map.set(t.ticketCode, `Akhwat ${akhwatIdx}`);
+      } else {
+        ikhwanIdx += 1;
+        map.set(t.ticketCode, `Ikhwan ${ikhwanIdx}`);
+      }
+    }
+    return map;
+  }, [approvedQueue, effectiveUstadzTicketCode]);
+
+  const getAnonLabel = useCallback(
+    (ticketCode?: string | null, gender?: string | null, withSelfTag = true) => {
+      if (!ticketCode) return gender === 'P' ? 'Akhwat' : 'Ikhwan';
+      const base =
+        anonLabelByTicket.get(ticketCode) ??
+        (gender === 'P' ? 'Akhwat' : 'Ikhwan');
+      if (withSelfTag && myTicket?.ticketCode === ticketCode) {
+        return `${base} (Kamu)`;
+      }
+      return base;
+    },
+    [anonLabelByTicket, myTicket?.ticketCode],
+  );
+
+  // Tiket & sesi anonim untuk Arena3DSurau (tidak ada nama asli yang tampil di 3D)
+  const anonymizedQueue = useMemo<ParticipantTicket[]>(() => {
+    return approvedQueue.map((t) => ({
+      ...t,
+      playerName: getAnonLabel(t.ticketCode, t.participantGender, false),
+    }));
+  }, [approvedQueue, getAnonLabel]);
+
+  const anonymizedSession = useMemo<MabarSession>(() => {
+    return {
+      ...session,
+      ngajiUstadzName: 'Ustadz',
+      ngajiCurrentTicketCode: effectiveCurrentTicketCode,
+      ngajiRound: effectiveRound,
+      ngajiBookmark: effectiveBookmark,
+    };
+  }, [session, effectiveCurrentTicketCode, effectiveRound, effectiveBookmark]);
+
   const ikhwanList = useMemo(
     () => approvedQueue.filter((t) => (t.participantGender ?? 'L') === 'L'),
     [approvedQueue],
@@ -151,16 +433,22 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
 
   const activeReader = useMemo(
     () =>
-      approvedQueue.find(
-        (t) => t.ticketCode === session.ngajiCurrentTicketCode,
-      ) ?? null,
-    [approvedQueue, session.ngajiCurrentTicketCode],
+      approvedQueue.find((t) => t.ticketCode === effectiveCurrentTicketCode) ??
+      null,
+    [approvedQueue, effectiveCurrentTicketCode],
   );
 
   const hasApprovedAccess = myTicket?.status === 'approved';
+  const isDesignatedUstadz = Boolean(
+    hasApprovedAccess &&
+      myTicket &&
+      effectiveUstadzTicketCode &&
+      myTicket.ticketCode === effectiveUstadzTicketCode,
+  );
+  const isUstadzRole = isAdmin || isDesignatedUstadz;
   const canJoinAudio = isAdmin || hasApprovedAccess;
   const isMyTurn = Boolean(
-    !isAdmin && myTicket && activeReader?.ticketCode === myTicket.ticketCode,
+    !isUstadzRole && myTicket && activeReader?.ticketCode === myTicket.ticketCode,
   );
   const canCheckIn = Boolean(
     hasApprovedAccess &&
@@ -170,19 +458,111 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
       session.status !== 'finished',
   );
 
-  useEffect(() => {
-    activeReaderRef.current = session.ngajiCurrentTicketCode ?? null;
-  }, [session.ngajiCurrentTicketCode]);
+  // Hitung sisa timer keseluruhan yang ditentukan Ustadz
+  const timerInfo = useMemo(() => {
+    if (effectiveTimerStatus === 'finished') {
+      return { text: 'Selesai', remainingSec: 0, isExpired: true };
+    }
+    if (!effectiveDurationMin) {
+      if (effectiveTimerStatus === 'running' && effectiveTimerStartedAt) {
+        const elapsed = Math.max(
+          0,
+          Math.floor((nowMs - Date.parse(effectiveTimerStartedAt)) / 1000),
+        );
+        return { text: formatTimer(elapsed), remainingSec: null, isExpired: false };
+      }
+      return { text: 'Fleksibel', remainingSec: null, isExpired: false };
+    }
+    const baseSec = effectiveTimerRemainingSec ?? effectiveDurationMin * 60;
+    if (effectiveTimerStatus === 'running' && effectiveTimerStartedAt) {
+      const elapsed = Math.max(
+        0,
+        Math.floor((nowMs - Date.parse(effectiveTimerStartedAt)) / 1000),
+      );
+      const rem = Math.max(0, baseSec - elapsed);
+      return { text: formatTimer(rem), remainingSec: rem, isExpired: rem === 0 };
+    }
+    return {
+      text: formatTimer(baseSec),
+      remainingSec: baseSec,
+      isExpired: baseSec === 0,
+    };
+  }, [
+    effectiveDurationMin,
+    effectiveTimerStatus,
+    effectiveTimerStartedAt,
+    effectiveTimerRemainingSec,
+    nowMs,
+  ]);
+
+  // Sensor teks chat agar nama asli tidak pernah bocor bahkan di pesan sistem lama
+  const sanitizeText = useCallback(
+    (rawText: string) => {
+      let result = rawText;
+      for (const t of approvedQueue) {
+        const real = t.playerName.trim();
+        if (real.length < 3) continue;
+        const anon = getAnonLabel(t.ticketCode, t.participantGender, false);
+        const re = new RegExp(escapeRegExp(real), 'gi');
+        result = result.replace(re, anon);
+      }
+      return result;
+    },
+    [approvedQueue, getAnonLabel],
+  );
+
+  const captureOptions = useMemo<AudioCaptureOptions>(() => {
+    const opts: AudioCaptureOptions = {
+      echoCancellation: true,
+      noiseSuppression: !studioMode,
+      autoGainControl: !studioMode,
+    };
+    if (selectedMicId) {
+      opts.deviceId = selectedMicId;
+    }
+    return opts;
+  }, [studioMode, selectedMicId]);
 
   useEffect(() => {
-    userSelfMutedRef.current = userSelfMuted;
-  }, [userSelfMuted]);
+    activeReaderRef.current = effectiveCurrentTicketCode;
+  }, [effectiveCurrentTicketCode]);
+
+  useEffect(() => {
+    ustadzTicketRef.current = effectiveUstadzTicketCode;
+  }, [effectiveUstadzTicketCode]);
+
+  // Chime lembut saat giliran baca berpindah ke pengguna ini
+  useEffect(() => {
+    if (isMyTurn && !prevIsMyTurnRef.current) {
+      playTurnChime();
+      showToast('Giliranmu membaca halaman ini!');
+    }
+    prevIsMyTurnRef.current = isMyTurn;
+  }, [isMyTurn, showToast]);
 
   const updateParticipantCount = useCallback((room: Room) => {
     setConnectedCount(1 + room.remoteParticipants.size);
   }, []);
 
-  // Koneksi ke LiveKit Self-Host saat pengguna sah berada di ruang Surau
+  // Helper RPC kontrol sesi oleh Admin maupun Ustadz tunjukan
+  const pushModeratorUpdate = useCallback(
+    async (payload: Record<string, unknown>, optimistic: Partial<NgajiLiveMeta>) => {
+      setLiveMeta((prev) => ({ ...prev, ...optimistic }));
+      if (!supabase) return false;
+      const { error } = await supabase.rpc('ngaji_moderator_update_session', {
+        p_session_id: session.id,
+        ...payload,
+      });
+      if (error) {
+        showToast(error.message || 'Gagal menyimpan perubahan sesi.');
+        return false;
+      }
+      return true;
+    },
+    [session.id, showToast],
+  );
+
+  // Koneksi ke LiveKit Self-Host dengan preset audio kualitas tinggi untuk tilawah
   useEffect(() => {
     if (!canJoinAudio) return;
     const effectiveRoomCode = (session.roomCode || roomCode || '').trim().toUpperCase();
@@ -194,16 +574,22 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
       dynacast: false,
       audioCaptureDefaults: {
         echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
+        noiseSuppression: !studioMode,
+        autoGainControl: !studioMode,
+      },
+      publishDefaults: {
+        audioPreset: { maxBitrate: 96_000 },
+        dtx: false,
+        red: true,
       },
     });
     roomRef.current = room;
 
     const handleTrackSubscribed = (track: RemoteTrack) => {
       if (track.kind !== Track.Kind.Audio) return;
-      const el = track.attach();
+      const el = track.attach() as HTMLAudioElement;
       el.autoplay = true;
+      el.volume = volume;
       el.setAttribute('playsinline', 'true');
       el.setAttribute('data-lk-audio', 'true');
       audioContainerRef.current?.appendChild(el);
@@ -214,9 +600,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
       track.detach().forEach((el) => el.remove());
     };
 
-    const handlePlaybackChanged = () => {
-      setCanPlayback(room.canPlaybackAudio);
-    };
+    const handlePlaybackChanged = () => setCanPlayback(room.canPlaybackAudio);
 
     const handlePermissionsChanged = () => {
       const allowed = Boolean(room.localParticipant.permissions?.canPublish);
@@ -233,10 +617,14 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
       let ustadzTalking = false;
       let maxLevel = 0;
       const currentCode = activeReaderRef.current;
+      const ustadzCode = ustadzTicketRef.current;
 
       for (const sp of speakers) {
         const lvl = sp.audioLevel || 0;
-        if (sp.identity.startsWith('ustadz:')) {
+        const isSpUstadz =
+          sp.identity.startsWith('ustadz:') ||
+          Boolean(ustadzCode && sp.identity === `jamaah:${ustadzCode}`);
+        if (isSpUstadz) {
           ustadzTalking = true;
           if (lvl > maxLevel) maxLevel = lvl;
         } else if (currentCode && sp.identity === `jamaah:${currentCode}`) {
@@ -289,16 +677,20 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
           Boolean(room.localParticipant.permissions?.canPublish ?? grant.canPublish),
         );
         updateParticipantCount(room);
-        await room.startAudio().catch(() => {
-          setCanPlayback(room.canPlaybackAudio);
-        });
+        await room.startAudio().catch(() => setCanPlayback(room.canPlaybackAudio));
+        try {
+          const devices = await Room.getLocalDevices('audioinput');
+          if (!cancelled) setAudioDevices(devices);
+        } catch {
+          // abaikan jika browser belum izinkan enumerasi perangkat
+        }
       } catch (err) {
         if (cancelled) return;
-        const msg =
+        setVoiceError(
           err instanceof Error
             ? err.message
-            : 'Tidak dapat tersambung ke audio LiveKit.';
-        setVoiceError(msg);
+            : 'Tidak dapat tersambung ke audio LiveKit.',
+        );
         setVoiceStatus('error');
       }
     };
@@ -310,29 +702,42 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
       cancelled = true;
       roomRef.current = null;
       void room.disconnect();
-      if (containerEl) {
-        containerEl.innerHTML = '';
-      }
+      if (containerEl) containerEl.innerHTML = '';
     };
+    // Sengaja tidak reconnect saat studioMode/volume berubah (diterapkan via restartTrack/el.volume)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canJoinAudio, session.roomCode, roomCode, voiceAttempt, updateParticipantCount]);
 
-  // Reset status self-mute setiap kali giliran berpindah
+  // Terapkan perubahan Mode Studio Tilawah / Mic Device langsung ke track aktif tanpa putus
+  useEffect(() => {
+    const room = roomRef.current;
+    if (!room || voiceStatus !== 'connected' || !isMicEnabled) return;
+    const pub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
+    const localAudio = pub?.audioTrack;
+    if (localAudio && 'restartTrack' in localAudio) {
+      void localAudio.restartTrack(captureOptions).catch(() => undefined);
+    }
+  }, [captureOptions, isMicEnabled, voiceStatus]);
+
   useEffect(() => {
     setUserSelfMuted(false);
     setMicError('');
   }, [isMyTurn]);
 
-  // Auto-mic khusus jamaah: menyala otomatis saat giliran + diizinkan server, mati saat bukan giliran
+  // Auto-mic khusus jamaah (non-ustadz): menyala saat giliran & diizinkan server
   useEffect(() => {
     const room = roomRef.current;
-    if (!room || voiceStatus !== 'connected' || isAdmin) return;
+    if (!room || voiceStatus !== 'connected' || isUstadzRole) return;
 
     const shouldBeOn = isMyTurn && canPublishMic && !userSelfMuted;
     let cancelled = false;
 
     const applyMic = async () => {
       try {
-        await room.localParticipant.setMicrophoneEnabled(shouldBeOn);
+        await room.localParticipant.setMicrophoneEnabled(
+          shouldBeOn,
+          shouldBeOn ? captureOptions : undefined,
+        );
         if (!cancelled) {
           setIsMicEnabled(shouldBeOn);
           setMicError('');
@@ -341,11 +746,11 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
         if (!cancelled) {
           setIsMicEnabled(false);
           if (shouldBeOn) {
-            const msg =
+            setMicError(
               err instanceof Error
                 ? err.message
-                : 'Izin mikrofon ditolak browser. Ketuk tombol Nyalakan Mic.';
-            setMicError(msg);
+                : 'Izin mikrofon ditolak browser. Ketuk Nyalakan Mic.',
+            );
           }
         }
       }
@@ -355,7 +760,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [voiceStatus, isAdmin, isMyTurn, canPublishMic, userSelfMuted]);
+  }, [voiceStatus, isUstadzRole, isMyTurn, canPublishMic, userSelfMuted, captureOptions]);
 
   const handleEnablePlayback = async () => {
     const room = roomRef.current;
@@ -365,7 +770,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
       setCanPlayback(room.canPlaybackAudio);
       showToast('Audio surau aktif!');
     } catch {
-      showToast('Ketuk lagi untuk mengizinkan audio di browser.');
+      showToast('Ketuk lagi untuk mengizinkan audio.');
     }
   };
 
@@ -377,7 +782,10 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     }
     const next = !isMicEnabled;
     try {
-      await room.localParticipant.setMicrophoneEnabled(next);
+      await room.localParticipant.setMicrophoneEnabled(
+        next,
+        next ? captureOptions : undefined,
+      );
       setIsMicEnabled(next);
       setMicError('');
       showToast(next ? 'Mic Koreksi Ustadz AKTIF.' : 'Mic Koreksi Ustadz dimatikan.');
@@ -396,15 +804,190 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     setUserSelfMuted(nextMuted);
     if (!nextMuted) {
       try {
-        await room.localParticipant.setMicrophoneEnabled(true);
+        await room.localParticipant.setMicrophoneEnabled(true, captureOptions);
         setIsMicEnabled(true);
         setMicError('');
       } catch (err) {
-        const msg =
-          err instanceof Error ? err.message : 'Izinkan mikrofon pada browser kamu.';
-        setMicError(msg);
+        setMicError(
+          err instanceof Error ? err.message : 'Izinkan mikrofon pada browser kamu.',
+        );
       }
     }
+  };
+
+  const handleSwitchMicDevice = async (deviceId: string) => {
+    setSelectedMicId(deviceId);
+    const room = roomRef.current;
+    if (room && deviceId) {
+      await room.switchActiveDevice('audioinput', deviceId).catch(() => undefined);
+    }
+  };
+
+  const handleChangePage = useCallback(
+    (nextPage: number) => {
+      if (!isUstadzRole) return;
+      void pushModeratorUpdate(
+        { p_current_page: nextPage },
+        { ngajiCurrentPage: nextPage },
+      );
+    },
+    [isUstadzRole, pushModeratorUpdate],
+  );
+
+  const handleSetBookmark = useCallback(
+    (label: string) => {
+      if (!isUstadzRole) return;
+      void pushModeratorUpdate(
+        { p_set_bookmark: true, p_bookmark: label },
+        { ngajiBookmark: label },
+      );
+      showToast(`Bookmark disimpan: ${label}`);
+    },
+    [isUstadzRole, pushModeratorUpdate, showToast],
+  );
+
+  const handleNextTurn = () => {
+    if (!isUstadzRole || approvedQueue.length === 0) return;
+    const curIdx = approvedQueue.findIndex(
+      (t) => t.ticketCode === effectiveCurrentTicketCode,
+    );
+    const nextIdx = curIdx >= 0 ? (curIdx + 1) % approvedQueue.length : 0;
+    const nextReader = approvedQueue[nextIdx];
+    const wrapped = curIdx >= 0 && nextIdx === 0;
+    const nextRound = wrapped ? effectiveRound + 1 : effectiveRound;
+    const shouldAdvancePage =
+      autoAdvanceLocal &&
+      curIdx >= 0 &&
+      effectiveTurnMode === 'per_halaman' &&
+      effectiveCurrentPage < 604;
+    const nextPage = shouldAdvancePage
+      ? effectiveCurrentPage + 1
+      : effectiveCurrentPage;
+
+    void pushModeratorUpdate(
+      {
+        p_set_current_ticket: true,
+        p_current_ticket_code: nextReader.ticketCode,
+        p_round: nextRound,
+        p_current_page: nextPage,
+      },
+      {
+        ngajiCurrentTicketCode: nextReader.ticketCode,
+        ngajiRound: nextRound,
+        ngajiCurrentPage: nextPage,
+      },
+    );
+    void syncNgajiVoiceTurn(session.roomCode, nextReader.ticketCode);
+    showToast(
+      `Giliran: ${getAnonLabel(nextReader.ticketCode, nextReader.participantGender, false)}${shouldAdvancePage ? ` • Hal. ${nextPage}` : ''}`,
+    );
+  };
+
+  const handlePickReader = (ticketCode: string) => {
+    if (!isUstadzRole) return;
+    void pushModeratorUpdate(
+      { p_set_current_ticket: true, p_current_ticket_code: ticketCode },
+      { ngajiCurrentTicketCode: ticketCode },
+    );
+    void syncNgajiVoiceTurn(session.roomCode, ticketCode);
+    const t = approvedQueue.find((item) => item.ticketCode === ticketCode);
+    showToast(`Mic pindah ke ${getAnonLabel(ticketCode, t?.participantGender, false)}.`);
+  };
+
+  const handleTimerStart = () => {
+    if (!isUstadzRole) return;
+    const baseSec =
+      effectiveTimerStatus === 'paused' && effectiveTimerRemainingSec !== null
+        ? effectiveTimerRemainingSec
+        : effectiveDurationMin
+          ? effectiveDurationMin * 60
+          : null;
+    const startedIso = new Date().toISOString();
+    void pushModeratorUpdate(
+      {
+        p_timer_status: 'running',
+        p_set_timer_started_at: true,
+        p_timer_started_at: startedIso,
+        p_set_timer_remaining: true,
+        p_timer_remaining_sec: baseSec,
+      },
+      {
+        ngajiTimerStatus: 'running',
+        ngajiTimerStartedAt: startedIso,
+        ngajiTimerRemainingSec: baseSec,
+      },
+    );
+    showToast('Timer sesi dimulai.');
+  };
+
+  const handleTimerPause = () => {
+    if (!isUstadzRole) return;
+    void pushModeratorUpdate(
+      {
+        p_timer_status: 'paused',
+        p_set_timer_started_at: true,
+        p_timer_started_at: null,
+        p_set_timer_remaining: true,
+        p_timer_remaining_sec: timerInfo.remainingSec,
+      },
+      {
+        ngajiTimerStatus: 'paused',
+        ngajiTimerStartedAt: null,
+        ngajiTimerRemainingSec: timerInfo.remainingSec,
+      },
+    );
+    showToast('Timer sesi dijeda.');
+  };
+
+  const handleTimerAddFive = () => {
+    if (!isUstadzRole) return;
+    const currentRem = timerInfo.remainingSec ?? (effectiveDurationMin ?? 30) * 60;
+    const nextRem = currentRem + 300;
+    const nextDur = (effectiveDurationMin ?? 30) + 5;
+    const startedIso =
+      effectiveTimerStatus === 'running' ? new Date().toISOString() : null;
+    void pushModeratorUpdate(
+      {
+        p_set_duration: true,
+        p_duration_minutes: Math.min(360, nextDur),
+        p_set_timer_remaining: true,
+        p_timer_remaining_sec: nextRem,
+        ...(effectiveTimerStatus === 'running'
+          ? { p_set_timer_started_at: true, p_timer_started_at: startedIso }
+          : {}),
+      },
+      {
+        ngajiDurationMinutes: Math.min(360, nextDur),
+        ngajiTimerRemainingSec: nextRem,
+        ...(effectiveTimerStatus === 'running'
+          ? { ngajiTimerStartedAt: startedIso }
+          : {}),
+      },
+    );
+    showToast('Waktu ditambah +5 menit.');
+  };
+
+  const handleTimerReset = (mins: number | null) => {
+    if (!isUstadzRole) return;
+    const sec = mins ? mins * 60 : null;
+    void pushModeratorUpdate(
+      {
+        p_set_duration: true,
+        p_duration_minutes: mins,
+        p_timer_status: 'idle',
+        p_set_timer_started_at: true,
+        p_timer_started_at: null,
+        p_set_timer_remaining: true,
+        p_timer_remaining_sec: sec,
+      },
+      {
+        ngajiDurationMinutes: mins,
+        ngajiTimerStatus: 'idle',
+        ngajiTimerStartedAt: null,
+        ngajiTimerRemainingSec: sec,
+      },
+    );
+    showToast(mins ? `Timer diatur ${mins} menit.` : 'Timer diatur Fleksibel.');
   };
 
   const handleCopyRoom = () => {
@@ -419,57 +1002,30 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     showToast('Alhamdulillah, kehadiranmu tercatat di surau!');
   };
 
-  const handleNextTurn = () => {
-    if (!isAdmin || approvedQueue.length === 0) return;
-    if (activeReader) {
-      updateNgajiTurnState(activeReader.ticketCode, { ngajiTurnDone: true });
-    }
-    const nextCandidate = approvedQueue.find(
-      (t) =>
-        t.ticketCode !== session.ngajiCurrentTicketCode && !t.ngajiTurnDone,
-    );
-    if (nextCandidate) {
-      saveSession({
-        ...session,
-        ngajiCurrentTicketCode: nextCandidate.ticketCode,
-        ngajiTurnStartedAt: new Date().toISOString(),
-      });
-      void syncNgajiVoiceTurn(session.roomCode, nextCandidate.ticketCode);
-      showToast(`Giliran baca: ${nextCandidate.playerName}`);
-      return;
-    }
-    const first = approvedQueue[0];
-    const nextRound = (session.ngajiRound ?? 1) + 1;
-    approvedQueue.forEach((t, idx) => {
-      updateNgajiTurnState(t.ticketCode, {
-        ngajiTurnOrder: idx + 1,
-        ngajiTurnDone: false,
-      });
-    });
-    saveSession({
-      ...session,
-      ngajiRound: nextRound,
-      ngajiCurrentTicketCode: first.ticketCode,
-      ngajiTurnStartedAt: new Date().toISOString(),
-    });
-    void syncNgajiVoiceTurn(session.roomCode, first.ticketCode);
-    showToast(`Putaran ${nextRound} dimulai dari ${first.playerName}.`);
-  };
-
   const handleSendChat = (e: FormEvent) => {
     e.preventDefault();
     const cleaned = chatInput.trim();
     if (!cleaned) return;
+    const safeSender = isUstadzRole
+      ? 'Ustadz'
+      : getAnonLabel(myTicket?.ticketCode, myTicket?.participantGender, false);
     addLobbyMessage({
       roomCode: session.roomCode,
-      senderName: isAdmin
-        ? session.ngajiUstadzName || 'Ustadz'
-        : myTicket?.playerName || 'Jamaah',
-      senderRole: isAdmin ? 'admin' : 'player',
+      senderName: safeSender,
+      senderRole: isUstadzRole ? 'admin' : 'player',
       ticketCode: isAdmin ? undefined : myTicket?.ticketCode,
       text: cleaned.slice(0, 400),
     });
     setChatInput('');
+  };
+
+  const formatChatSender = (m: LobbyChatMessage): string => {
+    if (m.senderRole === 'admin') return 'Ustadz';
+    if (m.senderRole === 'system') return 'Info Surau';
+    if (m.ticketCode) return getAnonLabel(m.ticketCode, null, false);
+    return m.senderName.startsWith('Ikhwan') || m.senderName.startsWith('Akhwat')
+      ? m.senderName
+      : 'Jamaah';
   };
 
   // Gerbang akses jamaah yang belum di-ACC
@@ -488,7 +1044,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
           </h1>
           <p className="mt-2 text-xs leading-relaxed text-slate-300">
             {isPending
-              ? `Pendaftaran atas nama ${myTicket.playerName} (${myTicket.ticketCode}) sedang menunggu persetujuan Admin. Biaya gratis — infaq terbaik untuk pengembangan komunitas bersifat sukarela.`
+              ? `Pendaftaran (${myTicket.ticketCode}) sedang menunggu persetujuan Admin. Di dalam surau, nama asli tidak ditampilkan (hanya Ikhwan / Akhwat).`
               : `Daftar terlebih dahulu melalui Dashboard untuk masuk ke room ${session.roomCode}. Pendaftaran gratis (Rp 0) dan tetap lewat ACC Admin.`}
           </p>
           <div className="mt-4 flex items-center justify-center gap-1.5 rounded-xl border border-amber-400/25 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-200">
@@ -507,7 +1063,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
               className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-[#0b0f17] px-4 py-2 text-xs font-semibold text-slate-300 hover:border-emerald-400/60"
             >
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-              <span>Masuk sebagai Ustadz / Admin</span>
+              <span>Masuk sebagai Admin</span>
             </Link>
           </div>
         </div>
@@ -522,7 +1078,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
 
       {/* Header */}
       <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#0b1012]/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2.5 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
             <Link
               to="/"
@@ -535,24 +1091,79 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
               <p className="truncate text-xs font-extrabold text-white sm:text-sm">
                 {session.title}
               </p>
-              <button
-                type="button"
-                onClick={handleCopyRoom}
-                className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-emerald-300 hover:text-emerald-200"
-              >
-                <span>ROOM {session.roomCode}</span>
-                {copiedRoom ? (
-                  <Check className="h-3 w-3" />
-                ) : (
-                  <Copy className="h-3 w-3" />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyRoom}
+                  className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-emerald-300 hover:text-emerald-200"
+                >
+                  <span>ROOM {session.roomCode}</span>
+                  {copiedRoom ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                </button>
+                {isDesignatedUstadz && (
+                  <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[9px] font-black uppercase text-amber-300">
+                    Ustadz Ditunjuk
+                  </span>
                 )}
-              </button>
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Switcher tampilan: 3D / Mushaf / Split / 2D */}
+            <div className="inline-flex rounded-xl border border-slate-700 bg-[#11191d] p-0.5 text-[10px] font-bold">
+              <button
+                type="button"
+                onClick={() => setViewMode('3d')}
+                className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 transition ${
+                  viewMode === '3d'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Box className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Surau 3D</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('mushaf')}
+                className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 transition ${
+                  viewMode === 'mushaf'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span>Mushaf</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('split')}
+                className={`hidden h-8 items-center gap-1 rounded-lg px-2.5 transition lg:inline-flex ${
+                  viewMode === 'split'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Columns2 className="h-3.5 w-3.5" />
+                <span>Split</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('2d')}
+                className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 transition ${
+                  viewMode === '2d'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">2D</span>
+              </button>
+            </div>
+
             <span
-              className={`hidden items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold sm:inline-flex ${
+              className={`hidden items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold xl:inline-flex ${
                 voiceStatus === 'connected'
                   ? 'border border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
                   : voiceStatus === 'error'
@@ -563,48 +1174,27 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
               <Radio className="h-3 w-3" />
               <span>
                 {voiceStatus === 'connected'
-                  ? `Audio Aktif (${connectedCount})`
-                  : voiceStatus === 'connecting'
-                    ? 'Menghubungkan...'
-                    : voiceStatus === 'reconnecting'
-                      ? 'Menyambung ulang...'
-                      : voiceStatus === 'error'
-                        ? 'Audio Terputus'
-                        : 'Audio Siaga'}
+                  ? `Audio (${connectedCount})`
+                  : voiceStatus === 'error'
+                    ? 'Terputus'
+                    : 'Menghubungkan...'}
               </span>
             </span>
 
-            <button
-              type="button"
-              onClick={() => setViewMode(viewMode === '3d' ? '2d' : '3d')}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-700 bg-[#11191d] px-3 text-[11px] font-bold text-slate-200 hover:border-emerald-400"
-            >
-              {viewMode === '3d' ? (
-                <>
-                  <LayoutGrid className="h-3.5 w-3.5 text-emerald-400" />
-                  <span className="hidden sm:inline">Mode 2D</span>
-                </>
-              ) : (
-                <>
-                  <Box className="h-3.5 w-3.5 text-emerald-400" />
-                  <span className="hidden sm:inline">Surau 3D</span>
-                </>
-              )}
-            </button>
             {isAdmin && (
               <Link
                 to="/admin"
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-500/15 px-3 text-[11px] font-extrabold text-emerald-300 hover:bg-emerald-500/25"
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Panel Ustadz</span>
+                <span className="hidden sm:inline">Admin</span>
               </Link>
             )}
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-5 px-4 py-5 sm:px-6">
+      <main className="mx-auto max-w-7xl space-y-4 px-4 py-4 sm:px-6">
         {toast && (
           <div className="flex items-center gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs font-bold text-emerald-300">
             <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -612,7 +1202,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
           </div>
         )}
 
-        {/* Banner iOS Safari jika autoplay audio diblokir browser */}
+        {/* Banner iOS Safari jika autoplay diblokir */}
         {voiceStatus === 'connected' && !canPlayback && (
           <button
             type="button"
@@ -644,7 +1234,11 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
                 Konfirmasi Kehadiran di Surau
               </p>
               <p className="text-[11px] text-emerald-200/85">
-                Tandai hadir supaya namamu muncul paling atas di antrean giliran baca.
+                Identitasmu ditampilkan sebagai{' '}
+                <strong>
+                  {getAnonLabel(myTicket?.ticketCode, myTicket?.participantGender, false)}
+                </strong>{' '}
+                agar tetap nyaman &amp; terjaga privasi.
               </p>
             </div>
             <button
@@ -657,52 +1251,158 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
           </div>
         )}
 
-        {/* Target & Bookmark */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-[#11191d] px-4 py-3 text-xs">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        {/* Bar Info: Target + Timer Keseluruhan Ustadz + Mode Per Halaman + Bookmark */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-800 bg-[#11191d] px-4 py-3 text-xs">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
             <span className="font-bold text-white">
-              Target:{' '}
-              <span className="text-emerald-300">
-                {session.ngajiTarget || 'Tadarus Bersama'}
-              </span>
+              Hal. <strong className="text-emerald-300">{effectiveCurrentPage}</strong>/604
             </span>
             <span className="text-slate-400">
-              Ustadz:{' '}
-              <strong className="text-amber-300">
-                {session.ngajiUstadzName || 'Ustadz'}
+              Mode:{' '}
+              <strong className="text-slate-100">
+                {effectiveTurnMode === 'per_halaman'
+                  ? 'Per Halaman'
+                  : effectiveTurnMode === 'per_ayat'
+                    ? 'Per Ayat'
+                    : effectiveTurnMode === 'per_juz'
+                      ? 'Per Juz'
+                      : 'Bebas'}
               </strong>
             </span>
             <span className="text-slate-400">
-              Putaran ke-<strong className="text-white">{session.ngajiRound ?? 1}</strong>
+              Putaran <strong className="text-white">#{effectiveRound}</strong>
+            </span>
+            <span
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold ${
+                effectiveTimerStatus === 'running'
+                  ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                  : timerInfo.isExpired
+                    ? 'border-rose-400/50 bg-rose-500/15 text-rose-300'
+                    : 'border-slate-700 bg-[#0b1012] text-slate-200'
+              }`}
+            >
+              <Clock className="h-3 w-3" />
+              <span>{timerInfo.text}</span>
             </span>
           </div>
-          {session.ngajiBookmark && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-500/10 px-3 py-1 text-[11px] font-bold text-amber-200">
-              <Bookmark className="h-3 w-3 shrink-0" />
-              <span>{session.ngajiBookmark}</span>
-            </span>
-          )}
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {isUstadzRole && (
+              <>
+                {effectiveTimerStatus === 'running' ? (
+                  <button
+                    type="button"
+                    onClick={handleTimerPause}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/15 px-2.5 text-[10px] font-bold text-amber-200 hover:bg-amber-500/25"
+                  >
+                    <Pause className="h-3 w-3" />
+                    <span>Jeda</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleTimerStart}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg bg-emerald-500 px-2.5 text-[10px] font-extrabold text-slate-950 hover:bg-emerald-400"
+                  >
+                    <Play className="h-3 w-3 fill-current" />
+                    <span>Mulai</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleTimerAddFive}
+                  className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-slate-700 bg-[#0b1012] px-2 text-[10px] font-bold text-slate-200 hover:border-emerald-400"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>5m</span>
+                </button>
+                <select
+                  aria-label="Atur durasi sesi Ustadz"
+                  value={effectiveDurationMin ?? ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    handleTimerReset(val === '' ? null : Number(val));
+                  }}
+                  className="h-7 rounded-lg border border-slate-700 bg-[#0b1012] px-1.5 text-[10px] font-bold text-slate-200 focus:border-emerald-400 focus:outline-none"
+                >
+                  <option value="30">30 mnt</option>
+                  <option value="45">45 mnt</option>
+                  <option value="60">60 mnt</option>
+                  <option value="90">90 mnt</option>
+                  <option value="">Fleksibel</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => handleTimerReset(effectiveDurationMin)}
+                  aria-label="Reset timer"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-700 bg-[#0b1012] text-slate-300 hover:border-amber-400"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                </button>
+              </>
+            )}
+
+            {effectiveBookmark && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-500/10 px-2.5 py-0.5 text-[10px] font-bold text-amber-200">
+                <Bookmark className="h-3 w-3 shrink-0" />
+                <span>{effectiveBookmark}</span>
+              </span>
+            )}
+          </div>
         </div>
 
-        {/* Grid Utama: Surau 3D / 2D + Sidebar */}
-        <div className="grid gap-5 lg:grid-cols-3">
+        {/* Grid Utama */}
+        <div className="grid gap-4 lg:grid-cols-3">
           <div className="space-y-4 lg:col-span-2">
-            {viewMode === '3d' ? (
+            {viewMode === 'split' && (
+              <div className="grid gap-4 xl:grid-cols-2">
+                <MushafViewer
+                  page={effectiveCurrentPage}
+                  canControl={isUstadzRole}
+                  onChangePage={handleChangePage}
+                  onSetBookmark={isUstadzRole ? handleSetBookmark : undefined}
+                  bookmarkLabel={effectiveBookmark}
+                />
+                <Arena3DSurau
+                  session={anonymizedSession}
+                  approvedTickets={anonymizedQueue}
+                  myTicketCode={myTicket?.ticketCode ?? null}
+                  activeReaderTicketCode={effectiveCurrentTicketCode}
+                  isUstadzSpeaking={isUstadzSpeaking || (isUstadzRole && isMicEnabled)}
+                  activeSpeakerLevel={activeSpeakerLevel}
+                  onSwitch2D={() => setViewMode('2d')}
+                />
+              </div>
+            )}
+
+            {viewMode === 'mushaf' && (
+              <MushafViewer
+                page={effectiveCurrentPage}
+                canControl={isUstadzRole}
+                onChangePage={handleChangePage}
+                onSetBookmark={isUstadzRole ? handleSetBookmark : undefined}
+                bookmarkLabel={effectiveBookmark}
+              />
+            )}
+
+            {viewMode === '3d' && (
               <Arena3DSurau
-                session={session}
-                approvedTickets={approvedQueue}
+                session={anonymizedSession}
+                approvedTickets={anonymizedQueue}
                 myTicketCode={myTicket?.ticketCode ?? null}
-                activeReaderTicketCode={session.ngajiCurrentTicketCode ?? null}
-                isUstadzSpeaking={isUstadzSpeaking || (isAdmin && isMicEnabled)}
+                activeReaderTicketCode={effectiveCurrentTicketCode}
+                isUstadzSpeaking={isUstadzSpeaking || (isUstadzRole && isMicEnabled)}
                 activeSpeakerLevel={activeSpeakerLevel}
                 onSwitch2D={() => setViewMode('2d')}
               />
-            ) : (
+            )}
+
+            {viewMode === '2d' && (
               <div className="rounded-2xl border border-emerald-500/30 bg-[#11191d] p-5">
                 <div className="mb-4 flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-300">
                     <Users className="h-4 w-4" />
-                    <span>Denah 2D Halaqah ({approvedQueue.length} Jamaah)</span>
+                    <span>Denah 2D Anonim ({approvedQueue.length} Jamaah)</span>
                   </span>
                   {showSatir && (
                     <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[10px] font-bold text-amber-200">
@@ -711,32 +1411,33 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
                   )}
                 </div>
 
-                {/* Posisi Ustadz */}
                 <div className="mx-auto mb-5 max-w-xs rounded-xl border border-amber-400/40 bg-amber-500/10 p-2.5 text-center">
-                  <p className="text-xs font-black text-amber-200">
-                    {session.ngajiUstadzName || 'Ustadz'} (Mihrab)
-                  </p>
+                  <p className="text-xs font-black text-amber-200">Ustadz (Mihrab)</p>
                 </div>
 
-                <div className={`grid gap-4 ${showSatir ? 'sm:grid-cols-[1fr_auto_1fr]' : 'sm:grid-cols-1'}`}>
+                <div
+                  className={`grid gap-4 ${
+                    showSatir ? 'sm:grid-cols-[1fr_auto_1fr]' : 'sm:grid-cols-1'
+                  }`}
+                >
                   <div className="space-y-2">
                     <p className="text-[11px] font-bold uppercase tracking-wide text-sky-300">
-                      Jamaah Ikhwan ({ikhwanList.length})
+                      Saf Ikhwan ({ikhwanList.length})
                     </p>
                     {ikhwanList.length === 0 ? (
-                      <p className="text-xs text-slate-500">Belum ada jamaah ikhwan.</p>
+                      <p className="text-xs text-slate-500">Belum ada ikhwan.</p>
                     ) : (
                       <div className="grid grid-cols-2 gap-2">
                         {ikhwanList.map((t) => (
                           <div
                             key={t.ticketCode}
                             className={`rounded-xl border px-3 py-2 text-xs font-bold ${
-                              t.ticketCode === session.ngajiCurrentTicketCode
+                              t.ticketCode === effectiveCurrentTicketCode
                                 ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
                                 : 'border-slate-800 bg-[#0b1012] text-slate-200'
                             }`}
                           >
-                            {t.playerName}
+                            {getAnonLabel(t.ticketCode, t.participantGender)}
                           </div>
                         ))}
                       </div>
@@ -750,22 +1451,22 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
                   {(showSatir || akhwatList.length > 0) && (
                     <div className="space-y-2">
                       <p className="text-[11px] font-bold uppercase tracking-wide text-rose-300">
-                        Jamaah Akhwat ({akhwatList.length})
+                        Saf Akhwat ({akhwatList.length})
                       </p>
                       {akhwatList.length === 0 ? (
-                        <p className="text-xs text-slate-500">Belum ada jamaah akhwat.</p>
+                        <p className="text-xs text-slate-500">Belum ada akhwat.</p>
                       ) : (
                         <div className="grid grid-cols-2 gap-2">
                           {akhwatList.map((t) => (
                             <div
                               key={t.ticketCode}
                               className={`rounded-xl border px-3 py-2 text-xs font-bold ${
-                                t.ticketCode === session.ngajiCurrentTicketCode
+                                t.ticketCode === effectiveCurrentTicketCode
                                   ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
                                   : 'border-slate-800 bg-[#0b1012] text-slate-200'
                               }`}
                             >
-                              {t.playerName}
+                              {getAnonLabel(t.ticketCode, t.participantGender)}
                             </div>
                           ))}
                         </div>
@@ -776,150 +1477,242 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
               </div>
             )}
 
-            {/* Bar Status Auto-Mic & Kontrol Ustadz / Pembaca */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#11191d] p-4">
-              <div className="flex items-center gap-3">
-                <div
-                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl transition ${
-                    isMicEnabled
-                      ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-950/60'
-                      : 'bg-slate-800 text-slate-400'
-                  }`}
-                >
-                  {isMicEnabled ? (
-                    <Mic className="h-5 w-5" />
-                  ) : (
-                    <MicOff className="h-5 w-5" />
-                  )}
-                </div>
-                <div>
-                  <p className="text-xs font-black text-white">
-                    {isAdmin
-                      ? isMicEnabled
-                        ? 'Mic Koreksi Ustadz Sedang Aktif'
-                        : activeReader
-                          ? `Sedang Membaca: ${activeReader.playerName}`
-                          : 'Menunggu Pilihan Pembaca'
-                      : activeReader
-                        ? isMyTurn
-                          ? isMicEnabled
-                            ? 'Giliranmu Membaca (Mic ON)'
-                            : userSelfMuted
-                              ? 'Giliranmu (Mic Dijeda)'
-                              : 'Giliranmu Membaca...'
-                          : `Sedang Membaca: ${activeReader.playerName}`
-                        : 'Menunggu Ustadz Memilih Pembaca'}
-                  </p>
-                  <p className="flex items-center gap-1 text-[11px] text-slate-400">
-                    <Volume2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                    <span>
-                      {voiceStatus === 'error'
-                        ? voiceError || 'Gagal menyambung audio LiveKit.'
-                        : voiceStatus === 'connected'
-                          ? isAdmin
-                            ? `Tersambung (${connectedCount} di ruang) • Ustadz bebas Mic Koreksi kapan saja.`
-                            : isMyTurn
-                              ? canPublishMic
-                                ? 'Mic terbuka otomatis oleh server LiveKit.'
-                                : 'Menunggu server membuka mic giliranmu...'
-                              : 'Mode penyimak — mic terkunci otomatis di server.'
-                          : 'Menyambungkan ke server audio LiveKit...'}
-                    </span>
-                  </p>
-                  {micError && (
-                    <p className="mt-1 text-[11px] font-semibold text-amber-300">
-                      {micError}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                {voiceStatus === 'error' && (
-                  <button
-                    type="button"
-                    onClick={() => setVoiceAttempt((n) => n + 1)}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 hover:bg-amber-400"
-                  >
-                    <Radio className="h-3.5 w-3.5" />
-                    <span>Sambung Ulang Audio</span>
-                  </button>
-                )}
-
-                {!isAdmin && isMyTurn && canPublishMic && voiceStatus === 'connected' && (
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleMyReaderMic()}
-                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold transition ${
+            {/* Bar Status Auto-Mic, Studio Tilawah & Kontrol Ustadz */}
+            <div className="space-y-3 rounded-2xl border border-slate-800 bg-[#11191d] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div
+                    className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl transition ${
                       isMicEnabled
-                        ? 'border border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
-                        : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                        ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-950/60'
+                        : 'bg-slate-800 text-slate-400'
                     }`}
                   >
-                    {isMicEnabled ? (
-                      <>
-                        <MicOff className="h-3.5 w-3.5" />
-                        <span>Jeda Mic</span>
-                      </>
-                    ) : (
-                      <>
-                        <Mic className="h-3.5 w-3.5" />
-                        <span>Nyalakan Mic</span>
-                      </>
+                    {isMicEnabled ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />}
+                  </div>
+                  <div>
+                    <p className="text-xs font-black text-white">
+                      {isUstadzRole
+                        ? isMicEnabled
+                          ? 'Mic Koreksi Ustadz AKTIF'
+                          : activeReader
+                            ? `Membaca: ${getAnonLabel(activeReader.ticketCode, activeReader.participantGender)}`
+                            : 'Menunggu Pilihan Pembaca'
+                        : activeReader
+                          ? isMyTurn
+                            ? isMicEnabled
+                              ? 'Giliranmu Membaca (Mic ON)'
+                              : userSelfMuted
+                                ? 'Giliranmu (Mic Dijeda)'
+                                : 'Giliranmu Membaca...'
+                            : `Membaca: ${getAnonLabel(activeReader.ticketCode, activeReader.participantGender)}`
+                          : 'Menunggu Ustadz Memilih Pembaca'}
+                    </p>
+                    <p className="flex items-center gap-1 text-[11px] text-slate-400">
+                      <Volume2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                      <span>
+                        {voiceStatus === 'error'
+                          ? voiceError || 'Gagal menyambung audio LiveKit.'
+                          : voiceStatus === 'connected'
+                            ? isUstadzRole
+                              ? `Audio HD Tilawah (${connectedCount} hadir) • Bebas Mic Koreksi.`
+                              : isMyTurn
+                                ? canPublishMic
+                                  ? 'Mic terbuka otomatis oleh server LiveKit.'
+                                  : 'Menunggu server membuka mic...'
+                                : 'Mode penyimak — mic terkunci otomatis di server.'
+                            : 'Menyambungkan ke server audio LiveKit...'}
+                      </span>
+                    </p>
+                    {micError && (
+                      <p className="mt-1 text-[11px] font-semibold text-amber-300">
+                        {micError}
+                      </p>
                     )}
-                  </button>
-                )}
+                  </div>
+                </div>
 
-                {isAdmin && (
-                  <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAudioPanel((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                      showAudioPanel
+                        ? 'border-emerald-400 bg-emerald-500/15 text-emerald-200'
+                        : 'border-slate-700 bg-[#0b1012] text-slate-200 hover:border-emerald-400'
+                    }`}
+                  >
+                    <Sliders className="h-3.5 w-3.5" />
+                    <span>Audio</span>
+                  </button>
+
+                  {voiceStatus === 'error' && (
                     <button
                       type="button"
-                      onClick={() => void handleToggleUstadzMic()}
+                      onClick={() => setVoiceAttempt((n) => n + 1)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 hover:bg-amber-400"
+                    >
+                      <Radio className="h-3.5 w-3.5" />
+                      <span>Sambung Ulang</span>
+                    </button>
+                  )}
+
+                  {!isUstadzRole && isMyTurn && canPublishMic && voiceStatus === 'connected' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleMyReaderMic()}
                       className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold transition ${
                         isMicEnabled
-                          ? 'bg-amber-400 text-slate-950'
-                          : 'border border-amber-400/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                          ? 'border border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                          : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
                       }`}
                     >
                       {isMicEnabled ? (
                         <>
                           <MicOff className="h-3.5 w-3.5" />
-                          <span>Matikan Koreksi</span>
+                          <span>Jeda Mic</span>
                         </>
                       ) : (
                         <>
                           <Mic className="h-3.5 w-3.5" />
-                          <span>Mic Koreksi</span>
+                          <span>Nyalakan Mic</span>
                         </>
                       )}
                     </button>
+                  )}
+
+                  {isUstadzRole && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleUstadzMic()}
+                        className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold transition ${
+                          isMicEnabled
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'border border-amber-400/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                        }`}
+                      >
+                        {isMicEnabled ? (
+                          <>
+                            <MicOff className="h-3.5 w-3.5" />
+                            <span>Matikan Koreksi</span>
+                          </>
+                        ) : (
+                          <>
+                            <Mic className="h-3.5 w-3.5" />
+                            <span>Mic Koreksi</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleNextTurn}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                      >
+                        <SkipForward className="h-3.5 w-3.5" />
+                        <span>Giliran Berikutnya</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Panel Pengaturan Audio Tilawah */}
+              {showAudioPanel && (
+                <div className="grid gap-3 border-t border-slate-800 pt-3 sm:grid-cols-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-slate-300">
+                      <span>Volume Surau</span>
+                      <span className="font-mono text-emerald-300">
+                        {Math.round(volume * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={volume}
+                      onChange={(e) => setVolume(Number(e.target.value))}
+                      className="w-full accent-emerald-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
                     <button
                       type="button"
-                      onClick={handleNextTurn}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                      onClick={() => setStudioMode((v) => !v)}
+                      className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-[11px] font-bold transition ${
+                        studioMode
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-slate-700 bg-[#0b1012] text-slate-300 hover:border-emerald-400'
+                      }`}
                     >
-                      <SkipForward className="h-3.5 w-3.5" />
-                      <span>Giliran Berikutnya</span>
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>
+                        {studioMode
+                          ? 'Studio Tilawah: AKTIF'
+                          : 'Aktifkan Studio Tilawah'}
+                      </span>
                     </button>
-                  </>
-                )}
-              </div>
+                    <p className="text-[10px] leading-tight text-slate-400">
+                      Menjaga mad &amp; ghunnah tidak terpotong (paling pas pakai headset).
+                    </p>
+                  </div>
+
+                  <div className="space-y-1">
+                    <span className="block text-[11px] font-bold text-slate-300">
+                      Pilih Mikrofon
+                    </span>
+                    <select
+                      value={selectedMicId}
+                      onChange={(e) => void handleSwitchMicDevice(e.target.value)}
+                      className="w-full rounded-xl border border-slate-700 bg-[#0b1012] px-2.5 py-2 text-[11px] font-semibold text-slate-200 focus:border-emerald-400 focus:outline-none"
+                    >
+                      <option value="">Mikrofon Bawaan</option>
+                      {audioDevices.map((d, idx) => (
+                        <option key={d.deviceId || idx} value={d.deviceId}>
+                          {d.label || `Mikrofon ${idx + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {isUstadzRole && effectiveTurnMode === 'per_halaman' && (
+                <label className="inline-flex cursor-pointer items-center gap-2 border-t border-slate-800 pt-2.5 text-[11px] font-semibold text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={autoAdvanceLocal}
+                    onChange={(e) => setAutoAdvanceLocal(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded accent-emerald-500"
+                  />
+                  <span>Otomatis maju +1 halaman saat klik Giliran Berikutnya</span>
+                </label>
+              )}
             </div>
           </div>
 
-          {/* Sidebar: Antrean Giliran + Chat Surau */}
+          {/* Sidebar: Antrean Anonim + Chat Surau Anonim */}
           <div className="space-y-4">
             <section className="rounded-2xl border border-slate-800 bg-[#11191d] p-4">
-              <h2 className="text-xs font-black uppercase tracking-wide text-emerald-300">
-                Antrean Giliran Baca ({approvedQueue.length})
-              </h2>
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-black uppercase tracking-wide text-emerald-300">
+                  Antrean Baca ({approvedQueue.length})
+                </h2>
+                <span className="text-[10px] font-semibold text-slate-400">
+                  Privasi Anonim
+                </span>
+              </div>
               <div className="mt-3 max-h-56 space-y-1.5 overflow-y-auto pr-1">
                 {approvedQueue.length === 0 ? (
                   <p className="text-xs text-slate-500">Belum ada jamaah di surau.</p>
                 ) : (
                   approvedQueue.map((item, idx) => {
-                    const isCurrent =
-                      item.ticketCode === session.ngajiCurrentTicketCode;
+                    const isCurrent = item.ticketCode === effectiveCurrentTicketCode;
+                    const isUstItem = item.ticketCode === effectiveUstadzTicketCode;
                     const isAkhwat = item.participantGender === 'P';
                     return (
                       <div
@@ -931,19 +1724,38 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
                         }`}
                       >
                         <span className="truncate">
-                          {idx + 1}. {item.playerName}
+                          {idx + 1}. {getAnonLabel(item.ticketCode, item.participantGender)}
                         </span>
-                        <span
-                          className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold ${
-                            isCurrent
-                              ? 'bg-emerald-500 text-slate-950'
-                              : isAkhwat
-                                ? 'bg-rose-500/20 text-rose-300'
-                                : 'bg-sky-500/20 text-sky-300'
-                          }`}
-                        >
-                          {isCurrent ? 'BACA' : isAkhwat ? 'AKHWAT' : 'IKHWAN'}
-                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {isUstadzRole && !isCurrent && (
+                            <button
+                              type="button"
+                              onClick={() => handlePickReader(item.ticketCode)}
+                              className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300 hover:bg-emerald-500 hover:text-slate-950"
+                            >
+                              Mic
+                            </button>
+                          )}
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                              isCurrent
+                                ? 'bg-emerald-500 text-slate-950'
+                                : isUstItem
+                                  ? 'bg-amber-500/25 text-amber-200'
+                                  : isAkhwat
+                                    ? 'bg-rose-500/20 text-rose-300'
+                                    : 'bg-sky-500/20 text-sky-300'
+                            }`}
+                          >
+                            {isCurrent
+                              ? 'BACA'
+                              : isUstItem
+                                ? 'USTADZ'
+                                : isAkhwat
+                                  ? 'AKHWAT'
+                                  : 'IKHWAN'}
+                          </span>
+                        </div>
                       </div>
                     );
                   })
@@ -951,7 +1763,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
               </div>
             </section>
 
-            {/* Chat Surau */}
+            {/* Chat Surau (anonim penuh) */}
             <section className="flex h-80 flex-col rounded-2xl border border-slate-800 bg-[#11191d] p-4">
               <h2 className="text-xs font-black uppercase tracking-wide text-slate-300">
                 Catatan &amp; Chat Surau
@@ -959,7 +1771,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
               <div className="mt-2 flex-1 space-y-2 overflow-y-auto pr-1">
                 {messages.length === 0 ? (
                   <p className="text-xs text-slate-500">
-                    Sapa jamaah atau titip pertanyaan tajwid di sini.
+                    Sapa jamaah atau titip pertanyaan tajwid — nama tetap anonim.
                   </p>
                 ) : (
                   messages.map((m) => (
@@ -974,9 +1786,9 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
                       }`}
                     >
                       <p className="text-[10px] font-bold text-slate-400">
-                        {m.senderName}
+                        {formatChatSender(m)}
                       </p>
-                      <p className="mt-0.5 leading-relaxed">{m.text}</p>
+                      <p className="mt-0.5 leading-relaxed">{sanitizeText(m.text)}</p>
                     </div>
                   ))
                 )}

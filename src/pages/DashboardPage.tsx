@@ -515,11 +515,14 @@ export function DashboardPage() {
             </h3>
             <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs font-semibold text-amber-300">
               <CalendarClock className="h-3.5 w-3.5" />
-              Mabar Belum Dijadwalkan
+              {lockedGame.id === 'ngaji'
+                ? 'Halaqah Belum Dibuka'
+                : 'Mabar Belum Dijadwalkan'}
             </div>
             <p className="mt-3 text-xs leading-relaxed text-slate-400">
-              Cabang ini belum dibuka oleh Admin SaHaBat Mabar. Pantau terus
-              halaman utama saat jadwal dan sesi room baru tersedia.
+              {lockedGame.id === 'ngaji'
+                ? 'Sesi halaqah mengaji belum dibuka oleh Admin / Ustadz. Pantau terus halaman utama saat jadwal baru tersedia.'
+                : 'Cabang ini belum dibuka oleh Admin SaHaBat Mabar. Pantau terus halaman utama saat jadwal dan sesi room baru tersedia.'}
             </p>
             <button
               type="button"

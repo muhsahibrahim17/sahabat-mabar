@@ -183,14 +183,25 @@ async function verifyCaller(cfg, userJwt) {
     profileRes.ok && Array.isArray(profileRes.data) ? profileRes.data[0] : null;
   const isAdmin = profileRow?.role === 'admin';
 
-  return {
-    userId,
-    isAdmin,
-    displayName:
-      typeof profileRow?.display_name === 'string'
-        ? profileRow.display_name.trim()
-        : '',
-  };
+  return { userId, isAdmin };
+}
+
+async function fetchNgajiSessionRow(cfg, userJwt, roomCode) {
+  // Coba ambil dengan kolom ngaji_ustadz_ticket_code (setelah migrasi 008),
+  // fallback otomatis ke kolom 007 jika migrasi 008 belum dijalankan.
+  let res = await supabaseGetJson(
+    `${cfg.supabaseUrl}/rest/v1/sessions?select=id,room_code,game_id,status,ngaji_current_ticket_code,ngaji_ustadz_ticket_code&game_id=eq.ngaji&room_code=eq.${encodeURIComponent(roomCode)}&limit=1`,
+    cfg.supabaseAnonKey,
+    userJwt,
+  );
+  if (!res.ok) {
+    res = await supabaseGetJson(
+      `${cfg.supabaseUrl}/rest/v1/sessions?select=id,room_code,game_id,status,ngaji_current_ticket_code&game_id=eq.ngaji&room_code=eq.${encodeURIComponent(roomCode)}&limit=1`,
+      cfg.supabaseAnonKey,
+      userJwt,
+    );
+  }
+  return res;
 }
 
 async function callLiveKitTwirp(cfg, roomName, method, body) {
@@ -262,11 +273,7 @@ export async function handleNgajiTokenRequest(req, res) {
 
   let sessionRes;
   try {
-    sessionRes = await supabaseGetJson(
-      `${cfg.supabaseUrl}/rest/v1/sessions?select=id,room_code,game_id,status,ngaji_ustadz_name,ngaji_current_ticket_code&game_id=eq.ngaji&room_code=eq.${encodeURIComponent(roomCode)}&limit=1`,
-      cfg.supabaseAnonKey,
-      userJwt,
-    );
+    sessionRes = await fetchNgajiSessionRow(cfg, userJwt, roomCode);
   } catch (err) {
     console.error('[NGAJI_TOKEN_SESSION]', err);
     sendJson(res, 502, { error: 'Gagal memuat sesi mengaji dari Supabase.' });
@@ -279,19 +286,16 @@ export async function handleNgajiTokenRequest(req, res) {
   const sessionRow = sessionRes.data[0];
   const roomName = `ngaji-${roomCode}`;
   const activeTicketCode = sessionRow.ngaji_current_ticket_code || null;
+  const ustadzTicketCode = sessionRow.ngaji_ustadz_ticket_code || null;
 
   if (caller.isAdmin) {
     const identity = `ustadz:${caller.userId}`;
-    const displayName =
-      String(sessionRow.ngaji_ustadz_name || '').trim() ||
-      caller.displayName ||
-      'Ustadz';
     const token = createParticipantToken({
       apiKey: cfg.apiKey,
       apiSecret: cfg.apiSecret,
       roomName,
       identity,
-      name: displayName,
+      name: 'Ustadz',
       canPublish: true,
       metadata: JSON.stringify({ role: 'ustadz' }),
     });
@@ -303,6 +307,7 @@ export async function handleNgajiTokenRequest(req, res) {
       role: 'ustadz',
       canPublish: true,
       activeTicketCode,
+      ustadzTicketCode,
     });
     return;
   }
@@ -310,7 +315,7 @@ export async function handleNgajiTokenRequest(req, res) {
   let ticketRes;
   try {
     ticketRes = await supabaseGetJson(
-      `${cfg.supabaseUrl}/rest/v1/tickets?select=ticket_code,player_name,status,participant_gender,session_id&session_id=eq.${encodeURIComponent(sessionRow.id)}&user_id=eq.${encodeURIComponent(caller.userId)}&status=eq.approved&limit=1`,
+      `${cfg.supabaseUrl}/rest/v1/tickets?select=ticket_code,status,participant_gender,session_id&session_id=eq.${encodeURIComponent(sessionRow.id)}&user_id=eq.${encodeURIComponent(caller.userId)}&status=eq.approved&limit=1`,
       cfg.supabaseAnonKey,
       userJwt,
     );
@@ -327,20 +332,24 @@ export async function handleNgajiTokenRequest(req, res) {
     return;
   }
 
-  const canPublish = Boolean(
-    activeTicketCode && activeTicketCode === ticket.ticket_code,
+  const isDesignatedUstadz = Boolean(
+    ustadzTicketCode && ustadzTicketCode === ticket.ticket_code,
   );
+  const canPublish =
+    isDesignatedUstadz ||
+    Boolean(activeTicketCode && activeTicketCode === ticket.ticket_code);
+  const genderLabel = ticket.participant_gender === 'P' ? 'Akhwat' : 'Ikhwan';
   const identity = `jamaah:${ticket.ticket_code}`;
   const token = createParticipantToken({
     apiKey: cfg.apiKey,
     apiSecret: cfg.apiSecret,
     roomName,
     identity,
-    name: String(ticket.player_name || 'Jamaah').slice(0, 40),
+    // Privasi: tidak pernah kirim nama asli jamaah ke LiveKit
+    name: isDesignatedUstadz ? 'Ustadz' : genderLabel,
     canPublish,
     metadata: JSON.stringify({
-      role: 'jamaah',
-      ticketCode: ticket.ticket_code,
+      role: isDesignatedUstadz ? 'ustadz' : 'jamaah',
       gender: ticket.participant_gender === 'P' ? 'P' : 'L',
     }),
   });
@@ -350,9 +359,10 @@ export async function handleNgajiTokenRequest(req, res) {
     token,
     roomName,
     identity,
-    role: 'jamaah',
+    role: isDesignatedUstadz ? 'ustadz' : 'jamaah',
     canPublish,
     activeTicketCode,
+    ustadzTicketCode,
   });
 }
 
@@ -381,6 +391,8 @@ export async function handleNgajiSyncTurnRequest(req, res) {
     return;
   }
 
+  const hasActiveOverride =
+    body && Object.prototype.hasOwnProperty.call(body, 'activeTicketCode');
   const rawTicket =
     body?.activeTicketCode === null || body?.activeTicketCode === undefined
       ? ''
@@ -389,7 +401,17 @@ export async function handleNgajiSyncTurnRequest(req, res) {
     sendJson(res, 400, { error: 'Kode tiket aktif tidak valid.' });
     return;
   }
-  const activeTicketCode = rawTicket || null;
+
+  const hasUstadzOverride =
+    body && Object.prototype.hasOwnProperty.call(body, 'ustadzTicketCode');
+  const rawUstadz =
+    body?.ustadzTicketCode === null || body?.ustadzTicketCode === undefined
+      ? ''
+      : String(body.ustadzTicketCode).trim();
+  if (rawUstadz && !TICKET_CODE_RE.test(rawUstadz)) {
+    sendJson(res, 400, { error: 'Kode tiket Ustadz tidak valid.' });
+    return;
+  }
 
   const userJwt = extractBearerToken(req);
   let caller;
@@ -404,10 +426,47 @@ export async function handleNgajiSyncTurnRequest(req, res) {
     sendJson(res, caller.errorStatus, { error: caller.error });
     return;
   }
-  if (!caller.isAdmin) {
-    sendJson(res, 403, { error: 'Hanya Ustadz / Admin yang dapat mengatur mic giliran.' });
+
+  let sessionRes;
+  try {
+    sessionRes = await fetchNgajiSessionRow(cfg, userJwt, roomCode);
+  } catch (err) {
+    console.error('[NGAJI_SYNC_SESSION]', err);
+    sendJson(res, 502, { error: 'Gagal memuat sesi mengaji dari Supabase.' });
     return;
   }
+  if (!sessionRes.ok || !Array.isArray(sessionRes.data) || !sessionRes.data[0]) {
+    sendJson(res, 404, { error: `Sesi mengaji ${roomCode} tidak ditemukan.` });
+    return;
+  }
+  const sessionRow = sessionRes.data[0];
+
+  if (!caller.isAdmin) {
+    const dbUstadzCode = sessionRow.ngaji_ustadz_ticket_code || null;
+    if (!dbUstadzCode) {
+      sendJson(res, 403, { error: 'Hanya Admin atau Ustadz yang ditunjuk yang dapat mengatur mic.' });
+      return;
+    }
+    const ticketRes = await supabaseGetJson(
+      `${cfg.supabaseUrl}/rest/v1/tickets?select=ticket_code,status&session_id=eq.${encodeURIComponent(sessionRow.id)}&user_id=eq.${encodeURIComponent(caller.userId)}&ticket_code=eq.${encodeURIComponent(dbUstadzCode)}&status=eq.approved&limit=1`,
+      cfg.supabaseAnonKey,
+      userJwt,
+    );
+    const okTicket =
+      ticketRes.ok && Array.isArray(ticketRes.data) && ticketRes.data[0];
+    if (!okTicket) {
+      sendJson(res, 403, { error: 'Hanya Admin atau Ustadz yang ditunjuk yang dapat mengatur mic.' });
+      return;
+    }
+  }
+
+  const effectiveActive = hasActiveOverride
+    ? rawTicket || null
+    : sessionRow.ngaji_current_ticket_code || null;
+  const effectiveUstadz =
+    caller.isAdmin && hasUstadzOverride
+      ? rawUstadz || null
+      : sessionRow.ngaji_ustadz_ticket_code || null;
 
   const roomName = `ngaji-${roomCode}`;
   let listRes;
@@ -427,7 +486,13 @@ export async function handleNgajiSyncTurnRequest(req, res) {
       String(listRes.data?.code || '').toLowerCase() === 'not_found' ||
       String(listRes.raw || '').toLowerCase().includes('not found');
     if (isNotFound) {
-      sendJson(res, 200, { ok: true, roomName, activeTicketCode, updated: 0 });
+      sendJson(res, 200, {
+        ok: true,
+        roomName,
+        activeTicketCode: effectiveActive,
+        ustadzTicketCode: effectiveUstadz,
+        updated: 0,
+      });
       return;
     }
     sendJson(res, 502, {
@@ -446,7 +511,8 @@ export async function handleNgajiSyncTurnRequest(req, res) {
     if (!identity.startsWith('jamaah:')) continue;
     const ticketCode = identity.slice('jamaah:'.length);
     const shouldPublish = Boolean(
-      activeTicketCode && ticketCode === activeTicketCode,
+      (effectiveActive && ticketCode === effectiveActive) ||
+        (effectiveUstadz && ticketCode === effectiveUstadz),
     );
     const currentCanPublish = Boolean(
       p?.permission?.canPublish ?? p?.permission?.can_publish,
@@ -480,5 +546,11 @@ export async function handleNgajiSyncTurnRequest(req, res) {
     }
   }
 
-  sendJson(res, 200, { ok: true, roomName, activeTicketCode, updated });
+  sendJson(res, 200, {
+    ok: true,
+    roomName,
+    activeTicketCode: effectiveActive,
+    ustadzTicketCode: effectiveUstadz,
+    updated,
+  });
 }

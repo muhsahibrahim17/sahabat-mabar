@@ -80,6 +80,14 @@ export interface MabarSession {
   ngajiCurrentTicketCode?: string | null;
   ngajiTurnStartedAt?: string | null;
   ngajiRound?: number;
+  ngajiUstadzTicketCode?: string | null;
+  ngajiCurrentPage?: number;
+  ngajiTurnMode?: 'per_halaman' | 'per_ayat' | 'per_juz' | 'bebas';
+  ngajiAutoAdvancePage?: boolean;
+  ngajiDurationMinutes?: number | null;
+  ngajiTimerStatus?: 'idle' | 'running' | 'paused' | 'finished';
+  ngajiTimerStartedAt?: string | null;
+  ngajiTimerRemainingSec?: number | null;
   updatedAt?: string;
 }
 

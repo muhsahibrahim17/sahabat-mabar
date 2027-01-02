@@ -19,6 +19,7 @@ export interface NgajiVoiceTokenResponse {
   role: 'ustadz' | 'jamaah';
   canPublish: boolean;
   activeTicketCode: string | null;
+  ustadzTicketCode?: string | null;
 }
 
 export async function requestNgajiVoiceToken(
@@ -49,12 +50,20 @@ export async function requestNgajiVoiceToken(
 export async function syncNgajiVoiceTurn(
   roomCode: string,
   activeTicketCode: string | null,
+  ustadzTicketCode?: string | null,
 ): Promise<{ ok: boolean; updated?: number; error?: string }> {
   try {
     const session = await getCurrentSession();
     const accessToken = session?.access_token;
     if (!accessToken) {
-      return { ok: false, error: 'Sesi admin belum siap.' };
+      return { ok: false, error: 'Sesi pengguna belum siap.' };
+    }
+    const payload: Record<string, string | null> = {
+      roomCode: roomCode.trim().toUpperCase(),
+      activeTicketCode,
+    };
+    if (ustadzTicketCode !== undefined) {
+      payload.ustadzTicketCode = ustadzTicketCode;
     }
     const resp = await fetch(`${resolveVoiceApiBase()}/api/ngaji/sync-turn`, {
       method: 'POST',
@@ -62,10 +71,7 @@ export async function syncNgajiVoiceTurn(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${accessToken}`,
       },
-      body: JSON.stringify({
-        roomCode: roomCode.trim().toUpperCase(),
-        activeTicketCode,
-      }),
+      body: JSON.stringify(payload),
     });
     const json = (await resp.json().catch(() => null)) as
       | { ok?: boolean; updated?: number; error?: string }
@@ -79,5 +85,34 @@ export async function syncNgajiVoiceTurn(
       ok: false,
       error: err instanceof Error ? err.message : 'Gagal sinkronisasi mic.',
     };
+  }
+}
+
+export function playTurnChime() {
+  try {
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25]; // C5 -> E5 lembut
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.14 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.14 + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.14);
+      osc.stop(now + idx * 0.14 + 0.38);
+    });
+    window.setTimeout(() => void ctx.close().catch(() => undefined), 900);
+  } catch {
+    // abaikan jika autoplay audio dibatasi browser
   }
 }

@@ -170,9 +170,15 @@ export function AdminPanelPage() {
                 <h1 className="text-base font-extrabold tracking-tight text-white">
                   Panel <span className="text-orange-400">Admin</span>
                 </h1>
-                <span className="hidden items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-300 sm:inline-flex">
+                <span
+                  className={`hidden items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold sm:inline-flex ${
+                    adminMode === 'ngaji'
+                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                      : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                  }`}
+                >
                   <ShieldCheck className="h-3 w-3" />
-                  Wasit &amp; Operator
+                  {adminMode === 'ngaji' ? 'Ustadz & Moderator' : 'Wasit & Operator'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
@@ -182,13 +188,19 @@ export function AdminPanelPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            {session.roomCode !== '-' && (
+            {(adminMode === 'ngaji' ? ngajiSession.roomCode : session.roomCode) !== '-' && (
               <Link
-                to={`/room/${session.roomCode}`}
-                className="hidden items-center gap-1.5 rounded-xl border border-slate-700 bg-[#131a26] px-3 py-2 text-xs font-bold text-slate-200 transition hover:border-emerald-400/60 hover:text-emerald-300 md:inline-flex"
+                to={`/room/${adminMode === 'ngaji' ? ngajiSession.roomCode : session.roomCode}`}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                  adminMode === 'ngaji'
+                    ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                    : 'border-slate-700 bg-[#131a26] text-slate-200 hover:border-orange-400/60 hover:text-orange-300'
+                }`}
               >
                 <Play className="h-3.5 w-3.5 fill-current" />
-                <span>Room {session.roomCode}</span>
+                <span>
+                  Room {adminMode === 'ngaji' ? ngajiSession.roomCode : session.roomCode}
+                </span>
               </Link>
             )}
 

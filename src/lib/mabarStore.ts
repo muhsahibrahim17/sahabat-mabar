@@ -1,9 +1,10 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import { GAMES_CATALOG, createDemoSession } from '../data/games';
+import { GAMES_CATALOG, createDemoSession, createDemoNgajiSession } from '../data/games';
 import type { GameId,
   GameItem,
   LobbyChatMessage,
   MabarSession,
+  ParticipantGender,
   ParticipantTicket,
   SessionStatus,
   TicketStatus, GoalScorerRecord } from '../types/mabar';
@@ -17,6 +18,8 @@ import {
 
 // Fallback localStorage (hanya aktif bila .env Supabase belum dikonfigurasi)
 const SESSION_STORAGE_KEY = 'sahabat_mabar_session_v1';
+const SESSION_NGAJI_STORAGE_KEY = 'sahabat_mabar_ngaji_session_v1';
+const MY_NGAJI_TICKET_STORAGE_KEY = 'sahabat_mabar_ngaji_ticket_v1';
 const TICKETS_STORAGE_KEY = 'sahabat_mabar_tickets_v1';
 const MY_TICKET_STORAGE_KEY = 'sahabat_mabar_demo_ticket';
 const LOBBY_CHAT_STORAGE_KEY = 'sahabat_mabar_lobby_chat_v1';
@@ -60,6 +63,13 @@ interface SessionRow {
   ad_banner_main?: string | null;
   ad_banner_sub?: string | null;
   ad_banner_logo_url?: string | null;
+  ngaji_session_type?: string | null;
+  ngaji_target?: string | null;
+  ngaji_ustadz_name?: string | null;
+  ngaji_bookmark?: string | null;
+  ngaji_current_ticket_code?: string | null;
+  ngaji_turn_started_at?: string | null;
+  ngaji_round?: number | null;
   updated_at: string | null;
 }
 
@@ -81,6 +91,9 @@ interface TicketRow {
   created_at: string;
   updated_at: string | null;
   checked_in_at: string | null;
+  participant_gender?: string | null;
+  ngaji_turn_order?: number | null;
+  ngaji_turn_done?: boolean | null;
 }
 
 interface PublicLineupRow {
@@ -95,6 +108,9 @@ interface PublicLineupRow {
   created_at: string;
   checked_in_at: string | null;
   preferred_slot?: number | null;
+  participant_gender?: string | null;
+  ngaji_turn_order?: number | null;
+  ngaji_turn_done?: boolean | null;
 }
 
 interface ChatRow {
@@ -169,6 +185,24 @@ function mapSessionRow(row: SessionRow): MabarSession {
     adBannerMain: row.ad_banner_main ?? undefined,
     adBannerSub: row.ad_banner_sub ?? undefined,
     adBannerLogoUrl: row.ad_banner_logo_url ?? undefined,
+    ngajiSessionType:
+      row.ngaji_session_type === 'tadarus' ||
+      row.ngaji_session_type === 'tahsin' ||
+      row.ngaji_session_type === 'setoran' ||
+      row.ngaji_session_type === 'kajian'
+        ? row.ngaji_session_type
+        : gameId === 'ngaji'
+          ? 'tadarus'
+          : undefined,
+    ngajiTarget: row.ngaji_target ?? undefined,
+    ngajiUstadzName: row.ngaji_ustadz_name ?? undefined,
+    ngajiBookmark: row.ngaji_bookmark ?? undefined,
+    ngajiCurrentTicketCode: row.ngaji_current_ticket_code ?? null,
+    ngajiTurnStartedAt: row.ngaji_turn_started_at ?? null,
+    ngajiRound:
+      typeof row.ngaji_round === 'number' && row.ngaji_round >= 1
+        ? Math.floor(row.ngaji_round)
+        : 1,
     updatedAt: row.updated_at ?? undefined,
   };
 }
@@ -233,6 +267,10 @@ function mapTicketRow(row: TicketRow): ParticipantTicket {
     createdAt: row.created_at,
     updatedAt: row.updated_at ?? undefined,
     checkedInAt: row.checked_in_at ?? undefined,
+    participantGender: row.participant_gender === 'P' ? 'P' : 'L',
+    ngajiTurnOrder:
+      typeof row.ngaji_turn_order === 'number' ? row.ngaji_turn_order : null,
+    ngajiTurnDone: Boolean(row.ngaji_turn_done),
   };
 }
 
@@ -255,6 +293,10 @@ function mapLineupRow(row: PublicLineupRow): ParticipantTicket {
     status: 'approved',
     createdAt: row.created_at,
     checkedInAt: row.checked_in_at ?? undefined,
+    participantGender: row.participant_gender === 'P' ? 'P' : 'L',
+    ngajiTurnOrder:
+      typeof row.ngaji_turn_order === 'number' ? row.ngaji_turn_order : null,
+    ngajiTurnDone: Boolean(row.ngaji_turn_done),
   };
 }
 
@@ -279,7 +321,35 @@ function mapChatRow(row: ChatRow): LobbyChatMessage {
 let cachedSession: MabarSession = createInitialPlaceholderSession();
 let cachedTickets: ParticipantTicket[] = [];
 let cachedMyTicket: ParticipantTicket | null = null;
+let cachedNgajiSession: MabarSession = createDemoNgajiSession('unscheduled');
+let cachedNgajiTickets: ParticipantTicket[] = [];
+let cachedMyNgajiTicket: ParticipantTicket | null = null;
 const cachedMessagesByRoom = new Map<string, LobbyChatMessage[]>();
+
+function isNgajiTarget(sessionId?: string, roomCode?: string): boolean {
+  if (sessionId && sessionId === cachedNgajiSession.id) return true;
+  const upper = (roomCode ?? '').trim().toUpperCase();
+  if (
+    upper &&
+    upper !== '-' &&
+    cachedNgajiSession.roomCode !== '-' &&
+    upper === cachedNgajiSession.roomCode.toUpperCase()
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function recomputeCachedPaidSlots() {
+  cachedSession = {
+    ...cachedSession,
+    paidSlots: getApprovedCount(cachedTickets),
+  };
+  cachedNgajiSession = {
+    ...cachedNgajiSession,
+    paidSlots: getApprovedCount(cachedNgajiTickets),
+  };
+}
 
 let hasHydratedSession = false;
 let syncInitialized = false;
@@ -370,8 +440,7 @@ async function fetchSessionFromSupabase(): Promise<void> {
     .from('sessions')
     .select('*')
     .order('updated_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
+    .limit(10);
 
   if (seq !== sessionFetchSeq) return;
 
@@ -380,13 +449,35 @@ async function fetchSessionFromSupabase(): Promise<void> {
     return;
   }
 
-  if (data) {
-    const prevRoom = cachedSession.roomCode;
-    cachedSession = mapSessionRow(data as SessionRow);
+  const rows = (data ?? []) as SessionRow[];
+  if (rows.length > 0) {
+    const prevSportRoom = cachedSession.roomCode;
+    const prevNgajiRoom = cachedNgajiSession.roomCode;
+    const sportRow = rows.find((r) => r.game_id !== 'ngaji');
+    const ngajiRow = rows.find((r) => r.game_id === 'ngaji');
+
+    if (sportRow) {
+      cachedSession = mapSessionRow(sportRow);
+    }
+    if (ngajiRow) {
+      cachedNgajiSession = mapSessionRow(ngajiRow);
+    }
     hasHydratedSession = true;
     emitStoreChange();
-    if (cachedSession.roomCode && cachedSession.roomCode !== prevRoom) {
+
+    if (
+      cachedSession.roomCode &&
+      cachedSession.roomCode !== '-' &&
+      cachedSession.roomCode !== prevSportRoom
+    ) {
       void fetchMessagesFromSupabase(cachedSession.roomCode);
+    }
+    if (
+      cachedNgajiSession.roomCode &&
+      cachedNgajiSession.roomCode !== '-' &&
+      cachedNgajiSession.roomCode !== prevNgajiRoom
+    ) {
+      void fetchMessagesFromSupabase(cachedNgajiSession.roomCode);
     }
   } else {
     hasHydratedSession = true;
@@ -398,6 +489,10 @@ async function fetchTicketsFromSupabase(): Promise<void> {
   if (!supabase) return;
   const seq = ++ticketsFetchSeq;
   const activeSessionId = cachedSession.id;
+  const ngajiSessionId = cachedNgajiSession.id;
+  const sessionIds = Array.from(
+    new Set([activeSessionId, ngajiSessionId].filter(Boolean)),
+  );
   const isAdmin = isCurrentUserAdmin();
   const authSession = await getCurrentSession();
   const authUserId = authSession?.user.id ?? null;
@@ -408,7 +503,7 @@ async function fetchTicketsFromSupabase(): Promise<void> {
     const { data, error } = await supabase
       .from('tickets')
       .select('*')
-      .eq('session_id', activeSessionId)
+      .in('session_id', sessionIds)
       .order('created_at', { ascending: false });
 
     if (seq !== ticketsFetchSeq) return;
@@ -418,19 +513,27 @@ async function fetchTicketsFromSupabase(): Promise<void> {
       return;
     }
 
-    const mapped = ((data ?? []) as TicketRow[]).map(mapTicketRow);
-    cachedTickets = mapped;
+    const allRows = (data ?? []) as TicketRow[];
+    const sportRows = allRows.filter((r) => r.session_id === activeSessionId);
+    const ngajiRows = allRows.filter((r) => r.session_id === ngajiSessionId);
+    cachedTickets = sportRows.map(mapTicketRow);
+    cachedNgajiTickets = ngajiRows.map(mapTicketRow);
+
     const hidden = readHiddenTicketCodes();
-    const myOwned = authUserId
-      ? ((data ?? []) as TicketRow[]).find(
+    const mySport = authUserId
+      ? sportRows.find(
           (row) => row.user_id === authUserId && !hidden.has(row.ticket_code),
         )
       : undefined;
-    cachedMyTicket = myOwned ? mapTicketRow(myOwned) : null;
-    cachedSession = {
-      ...cachedSession,
-      paidSlots: getApprovedCount(mapped),
-    };
+    const myNgaji = authUserId
+      ? ngajiRows.find(
+          (row) => row.user_id === authUserId && !hidden.has(row.ticket_code),
+        )
+      : undefined;
+    cachedMyTicket = mySport ? mapTicketRow(mySport) : null;
+    cachedMyNgajiTicket = myNgaji ? mapTicketRow(myNgaji) : null;
+
+    recomputeCachedPaidSlots();
     emitStoreChange();
     return;
   }
@@ -438,7 +541,7 @@ async function fetchTicketsFromSupabase(): Promise<void> {
   const lineupPromise = supabase
     .from('public_approved_lineup')
     .select('*')
-    .eq('session_id', activeSessionId)
+    .in('session_id', sessionIds)
     .order('created_at', { ascending: true });
 
   const myTicketsPromise = authUserId
@@ -447,7 +550,7 @@ async function fetchTicketsFromSupabase(): Promise<void> {
         .select('*')
         .eq('user_id', authUserId)
         .order('created_at', { ascending: false })
-        .limit(10)
+        .limit(20)
     : Promise.resolve({ data: [] as TicketRow[], error: null });
 
   const [lineupRes, myRes] = await Promise.all([lineupPromise, myTicketsPromise]);
@@ -459,20 +562,38 @@ async function fetchTicketsFromSupabase(): Promise<void> {
     return;
   }
 
-  const lineupMapped = ((lineupRes.data ?? []) as PublicLineupRow[]).map(
+  const lineupAll = ((lineupRes.data ?? []) as PublicLineupRow[]).map(
     mapLineupRow,
   );
+  const sportLineup = lineupAll.filter((t) => t.sessionId === activeSessionId);
+  const ngajiLineup = lineupAll.filter((t) => t.sessionId === ngajiSessionId);
+
   const myRows = (myRes.data ?? []) as TicketRow[];
   const hidden = readHiddenTicketCodes();
   const visibleMyRows = myRows.filter((row) => !hidden.has(row.ticket_code));
-  const myForSession = visibleMyRows.find(
+
+  const myForSport = visibleMyRows.find(
     (row) => row.session_id === activeSessionId,
   );
-  const pickedMine = myForSession ?? visibleMyRows[0];
-  cachedMyTicket = pickedMine ? mapTicketRow(pickedMine) : null;
+  const fallbackSport = visibleMyRows.find(
+    (row) => row.session_id !== ngajiSessionId,
+  );
+  const pickedSport = myForSport ?? fallbackSport;
+  cachedMyTicket = pickedSport ? mapTicketRow(pickedSport) : null;
 
-  const myMappedForSession = myForSession ? [mapTicketRow(myForSession)] : [];
-  cachedTickets = mergeTicketLists(myMappedForSession, lineupMapped);
+  const myForNgaji = visibleMyRows.find(
+    (row) => row.session_id === ngajiSessionId,
+  );
+  cachedMyNgajiTicket = myForNgaji ? mapTicketRow(myForNgaji) : null;
+
+  cachedTickets = mergeTicketLists(
+    myForSport ? [mapTicketRow(myForSport)] : [],
+    sportLineup,
+  );
+  cachedNgajiTickets = mergeTicketLists(
+    myForNgaji ? [mapTicketRow(myForNgaji)] : [],
+    ngajiLineup,
+  );
   emitStoreChange();
 }
 
@@ -504,10 +625,14 @@ async function fetchMessagesFromSupabase(roomCode: string): Promise<void> {
 export async function refreshStore(): Promise<void> {
   if (!isSupabaseConfigured || !supabase) return;
   await fetchSessionFromSupabase();
-  await Promise.all([
+  const tasks: Array<Promise<void>> = [
     fetchTicketsFromSupabase(),
     fetchMessagesFromSupabase(cachedSession.roomCode),
-  ]);
+  ];
+  if (cachedNgajiSession.roomCode && cachedNgajiSession.roomCode !== '-') {
+    tasks.push(fetchMessagesFromSupabase(cachedNgajiSession.roomCode));
+  }
+  await Promise.all(tasks);
 }
 
 function scheduleRefresh(kind: 'session' | 'tickets' | 'chat') {
@@ -535,6 +660,9 @@ function scheduleRefresh(kind: 'session' | 'tickets' | 'chat') {
   chatRefreshTimer = window.setTimeout(() => {
     chatRefreshTimer = null;
     void fetchMessagesFromSupabase(cachedSession.roomCode);
+    if (cachedNgajiSession.roomCode && cachedNgajiSession.roomCode !== '-') {
+      void fetchMessagesFromSupabase(cachedNgajiSession.roomCode);
+    }
   }, 120);
 }
 
@@ -654,7 +782,7 @@ export function getDefaultMaxSlots(gameId: GameId): number {
     case 'monopoli':
       return 6;
     case 'ngaji':
-      return 12;
+      return 24;
   }
 }
 
@@ -902,18 +1030,194 @@ export function loadSession(): MabarSession {
   };
 }
 
+export function loadNgajiSession(): MabarSession {
+  if (isSupabaseConfigured && supabase) {
+    initSupabaseSync();
+    return cachedNgajiSession;
+  }
+  try {
+    const raw = window.localStorage.getItem(SESSION_NGAJI_STORAGE_KEY);
+    return raw
+      ? (JSON.parse(raw) as MabarSession)
+      : createDemoNgajiSession('unscheduled');
+  } catch {
+    return createDemoNgajiSession('unscheduled');
+  }
+}
+
+export function loadNgajiTickets(): ParticipantTicket[] {
+  if (isSupabaseConfigured && supabase) {
+    initSupabaseSync();
+    return cachedNgajiTickets;
+  }
+  return [];
+}
+
+export function loadMyNgajiTicket(): ParticipantTicket | null {
+  if (isSupabaseConfigured && supabase) {
+    initSupabaseSync();
+    return cachedMyNgajiTicket;
+  }
+  try {
+    const raw = window.localStorage.getItem(MY_NGAJI_TICKET_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as ParticipantTicket) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadSessionByRoomCode(roomCode: string): MabarSession | null {
+  const upper = roomCode.trim().toUpperCase();
+  if (!upper || upper === '-') return null;
+  const sport = loadSession();
+  if (sport.roomCode.toUpperCase() === upper) return sport;
+  const ngaji = loadNgajiSession();
+  if (ngaji.roomCode.toUpperCase() === upper) return ngaji;
+  return null;
+}
+
+export function loadTicketsForSession(sessionId: string): ParticipantTicket[] {
+  if (sessionId === loadNgajiSession().id) return loadNgajiTickets();
+  return loadTickets();
+}
+
+export function loadMyTicketForSession(sessionId: string): ParticipantTicket | null {
+  if (sessionId === loadNgajiSession().id) return loadMyNgajiTicket();
+  return loadMyTicket();
+}
+
+export function clearMyNgajiTicket() {
+  if (isSupabaseConfigured && supabase) {
+    initSupabaseSync();
+    if (cachedMyNgajiTicket) {
+      const hidden = readHiddenTicketCodes();
+      hidden.add(cachedMyNgajiTicket.ticketCode);
+      writeHiddenTicketCodes(hidden);
+    }
+    cachedMyNgajiTicket = null;
+    emitStoreChange();
+    return;
+  }
+  try {
+    window.localStorage.removeItem(MY_NGAJI_TICKET_STORAGE_KEY);
+  } catch {
+    // abaikan
+  }
+  emitStoreChange();
+}
+
+export function updateNgajiTurnState(
+  ticketCode: string,
+  updates: { ngajiTurnOrder?: number | null; ngajiTurnDone?: boolean },
+) {
+  const nowIso = new Date().toISOString();
+  if (isSupabaseConfigured && supabase) {
+    initSupabaseSync();
+    const client = supabase;
+    if (!isCurrentUserAdmin()) {
+      emitStoreError('Hanya Admin / Ustadz yang dapat mengatur urutan giliran.');
+      return;
+    }
+    cachedNgajiTickets = cachedNgajiTickets.map((item) =>
+      item.ticketCode === ticketCode
+        ? {
+            ...item,
+            ngajiTurnOrder:
+              updates.ngajiTurnOrder !== undefined
+                ? updates.ngajiTurnOrder
+                : item.ngajiTurnOrder,
+            ngajiTurnDone:
+              updates.ngajiTurnDone !== undefined
+                ? updates.ngajiTurnDone
+                : item.ngajiTurnDone,
+            updatedAt: nowIso,
+          }
+        : item,
+    );
+    emitStoreChange();
+
+    const patch: Record<string, number | boolean | null> = {};
+    if (updates.ngajiTurnOrder !== undefined) {
+      patch.ngaji_turn_order = updates.ngajiTurnOrder;
+    }
+    if (updates.ngajiTurnDone !== undefined) {
+      patch.ngaji_turn_done = updates.ngajiTurnDone;
+    }
+    if (Object.keys(patch).length > 0) {
+      void (async () => {
+        const { error } = await client
+          .from('tickets')
+          .update(patch)
+          .eq('ticket_code', ticketCode);
+        if (error) {
+          emitStoreError(`Gagal menyimpan giliran baca: ${error.message}`);
+          await fetchTicketsFromSupabase();
+        }
+      })();
+    }
+  }
+}
+
+export function toggleParticipantGender(ticketCode: string) {
+  const nowIso = new Date().toISOString();
+  if (isSupabaseConfigured && supabase) {
+    initSupabaseSync();
+    const client = supabase;
+    let nextGender: ParticipantGender | null = null;
+    cachedNgajiTickets = cachedNgajiTickets.map((item) => {
+      if (item.ticketCode !== ticketCode) return item;
+      nextGender = item.participantGender === 'P' ? 'L' : 'P';
+      return {
+        ...item,
+        participantGender: nextGender,
+        preferredTeam: nextGender === 'P' ? 'B' : 'A',
+        updatedAt: nowIso,
+      };
+    });
+    if (cachedMyNgajiTicket?.ticketCode === ticketCode && nextGender) {
+      cachedMyNgajiTicket = {
+        ...cachedMyNgajiTicket,
+        participantGender: nextGender,
+        preferredTeam: nextGender === 'P' ? 'B' : 'A',
+        updatedAt: nowIso,
+      };
+    }
+    emitStoreChange();
+    if (!nextGender) return;
+    const gToSave: ParticipantGender = nextGender;
+    void (async () => {
+      const { error } = await client
+        .from('tickets')
+        .update({
+          participant_gender: gToSave,
+          preferred_team: gToSave === 'P' ? 'B' : 'A',
+        })
+        .eq('ticket_code', ticketCode);
+      if (error) {
+        emitStoreError(`Gagal mengubah kategori Ikhwan/Akhwat: ${error.message}`);
+        await fetchTicketsFromSupabase();
+      }
+    })();
+  }
+}
+
 export function saveSession(nextSession: MabarSession): MabarSession {
+  const isNgaji = nextSession.gameId === 'ngaji';
   if (isSupabaseConfigured && supabase) {
     initSupabaseSync();
     const client = supabase;
     const normalized: MabarSession = {
       ...nextSession,
-      paidSlots: cachedSession.paidSlots,
+      paidSlots: isNgaji ? cachedNgajiSession.paidSlots : cachedSession.paidSlots,
       scoreA: Math.max(0, nextSession.scoreA ?? 0),
       scoreB: Math.max(0, nextSession.scoreB ?? 0),
       updatedAt: new Date().toISOString(),
     };
-    cachedSession = normalized;
+    if (isNgaji) {
+      cachedNgajiSession = normalized;
+    } else {
+      cachedSession = normalized;
+    }
     emitStoreChange();
 
     const parsedKickoff = normalized.kickoffAt
@@ -924,22 +1228,31 @@ export function saveSession(nextSession: MabarSession): MabarSession {
         ? parsedKickoff.toISOString()
         : null;
 
+    const parsedTurnAt = normalized.ngajiTurnStartedAt
+      ? new Date(normalized.ngajiTurnStartedAt)
+      : null;
+    const turnStartedIso =
+      parsedTurnAt && !Number.isNaN(parsedTurnAt.getTime())
+        ? parsedTurnAt.toISOString()
+        : null;
+
     pendingSessionSave = pendingSessionSave
       .catch(() => undefined)
       .then(async () => {
         const basePayload = {
           id: normalized.id,
           game_id: normalized.gameId,
-          title: normalized.title.trim() || 'Sesi Mabar',
+          title: normalized.title.trim() || (isNgaji ? 'Halaqah Mengaji' : 'Sesi Mabar'),
           room_code: normalized.roomCode.trim().toUpperCase(),
           scheduled_label: normalized.scheduledLabel ?? '',
           kickoff_at: kickoffIso,
           base_price: Math.max(0, Math.floor(normalized.basePrice) || 0),
-          max_slots: Math.min(12,
-            Math.max(2, Math.floor(normalized.maxSlots) || 12),
+          max_slots: Math.min(
+            isNgaji ? 40 : 12,
+            Math.max(2, Math.floor(normalized.maxSlots) || (isNgaji ? 24 : 12)),
           ),
-          team_a_name: normalized.teamAName.trim() || 'Tim A',
-          team_b_name: normalized.teamBName.trim() || 'Tim B',
+          team_a_name: normalized.teamAName.trim() || (isNgaji ? 'Ikhwan' : 'Tim A'),
+          team_b_name: normalized.teamBName.trim() || (isNgaji ? 'Akhwat' : 'Tim B'),
           status: normalized.status,
           score_a: normalized.scoreA ?? 0,
           score_b: normalized.scoreB ?? 0,
@@ -951,6 +1264,17 @@ export function saveSession(nextSession: MabarSession): MabarSession {
           ad_banner_main: normalized.adBannerMain?.trim() || null,
           ad_banner_sub: normalized.adBannerSub?.trim() || null,
           ad_banner_logo_url: normalized.adBannerLogoUrl?.trim() || null,
+          ...(isNgaji
+            ? {
+                ngaji_session_type: normalized.ngajiSessionType ?? 'tadarus',
+                ngaji_target: normalized.ngajiTarget?.trim() || null,
+                ngaji_ustadz_name: normalized.ngajiUstadzName?.trim() || null,
+                ngaji_bookmark: normalized.ngajiBookmark?.trim() || null,
+                ngaji_current_ticket_code: normalized.ngajiCurrentTicketCode ?? null,
+                ngaji_turn_started_at: turnStartedIso,
+                ngaji_round: Math.max(1, Math.floor(normalized.ngajiRound ?? 1)),
+              }
+            : {}),
         };
         let { data, error } = await client
           .from('sessions')
@@ -958,7 +1282,7 @@ export function saveSession(nextSession: MabarSession): MabarSession {
           .select('*')
           .maybeSingle();
 
-        if (error && /(goal_scorers|ad_banner_)/i.test(error.message)) {
+        if (error && /(goal_scorers|ad_banner_|ngaji_)/i.test(error.message)) {
           const retry = await client
             .from('sessions')
             .upsert(basePayload, { onConflict: 'id' })
@@ -974,7 +1298,12 @@ export function saveSession(nextSession: MabarSession): MabarSession {
           return;
         }
         if (data) {
-          cachedSession = mapSessionRow(data as SessionRow);
+          const mapped = mapSessionRow(data as SessionRow);
+          if (mapped.gameId === 'ngaji') {
+            cachedNgajiSession = mapped;
+          } else {
+            cachedSession = mapped;
+          }
           hasHydratedSession = true;
           emitStoreChange();
         }
@@ -983,7 +1312,7 @@ export function saveSession(nextSession: MabarSession): MabarSession {
     return normalized;
   }
 
-  const tickets = loadTicketsLocal();
+  const tickets = isNgaji ? [] : loadTicketsLocal();
   const normalized: MabarSession = {
     ...nextSession,
     paidSlots: getApprovedCount(tickets),
@@ -991,7 +1320,10 @@ export function saveSession(nextSession: MabarSession): MabarSession {
     scoreB: nextSession.scoreB ?? 0,
     updatedAt: new Date().toISOString(),
   };
-  window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(normalized));
+  window.localStorage.setItem(
+    isNgaji ? SESSION_NGAJI_STORAGE_KEY : SESSION_STORAGE_KEY,
+    JSON.stringify(normalized),
+  );
   emitStoreChange();
   return normalized;
 }
@@ -1034,12 +1366,18 @@ export function startMatchNow(): MabarSession {
 }
 
 export function upsertMyTicket(ticket: ParticipantTicket) {
+  const isNgaji = isNgajiTarget(ticket.sessionId, ticket.roomCode);
+  const gender: ParticipantGender = ticket.participantGender === 'P' ? 'P' : 'L';
   const normalizedJersey = clampJersey(ticket.jerseyNumber);
   const normalizedName = normalizePlayerName(ticket.playerName);
   const nextTicket: ParticipantTicket = {
     ...ticket,
     playerName: normalizedName,
     jerseyNumber: normalizedJersey,
+    participantGender: gender,
+    preferredTeam: isNgaji ? (gender === 'P' ? 'B' : 'A') : ticket.preferredTeam,
+    preferredRole: isNgaji ? 'inti' : ticket.preferredRole,
+    preferredSlot: isNgaji ? undefined : ticket.preferredSlot,
     updatedAt: new Date().toISOString(),
   };
 
@@ -1051,8 +1389,13 @@ export function upsertMyTicket(ticket: ParticipantTicket) {
       writeHiddenTicketCodes(hidden);
     }
 
-    cachedMyTicket = nextTicket;
-    cachedTickets = mergeTicketLists([nextTicket], cachedTickets);
+    if (isNgaji) {
+      cachedMyNgajiTicket = nextTicket;
+      cachedNgajiTickets = mergeTicketLists([nextTicket], cachedNgajiTickets);
+    } else {
+      cachedMyTicket = nextTicket;
+      cachedTickets = mergeTicketLists([nextTicket], cachedTickets);
+    }
     emitStoreChange();
 
     void (async () => {
@@ -1068,11 +1411,12 @@ export function upsertMyTicket(ticket: ParticipantTicket) {
         return;
       }
 
+      const targetSession = isNgaji ? cachedNgajiSession : cachedSession;
       const targetSessionId = hasHydratedSession
-        ? cachedSession.id
+        ? targetSession.id
         : nextTicket.sessionId;
       const targetRoomCode = hasHydratedSession
-        ? cachedSession.roomCode
+        ? targetSession.roomCode
         : nextTicket.roomCode;
 
       const { data, error } = await client
@@ -1085,15 +1429,28 @@ export function upsertMyTicket(ticket: ParticipantTicket) {
           player_name: normalizedName,
           whatsapp: nextTicket.whatsapp.trim(),
           jersey_number: normalizedJersey,
-          preferred_team: nextTicket.preferredTeam === 'B' ? 'B' : 'A',
-          preferred_role: nextTicket.preferredSlot === 0 ? 'kiper' : nextTicket.preferredSlot !== undefined ? 'inti' : nextTicket.preferredRole,
-          preferred_slot: normalizeSlot(nextTicket.preferredSlot) ?? null,
+          preferred_team: isNgaji
+            ? gender === 'P'
+              ? 'B'
+              : 'A'
+            : nextTicket.preferredTeam === 'B'
+              ? 'B'
+              : 'A',
+          preferred_role: isNgaji
+            ? 'inti'
+            : nextTicket.preferredSlot === 0
+              ? 'kiper'
+              : nextTicket.preferredSlot !== undefined
+                ? 'inti'
+                : nextTicket.preferredRole,
+          preferred_slot: isNgaji ? null : (normalizeSlot(nextTicket.preferredSlot) ?? null),
           base_price: Math.max(0, Math.floor(nextTicket.basePrice) || 0),
           unique_code: Math.min(
             999,
             Math.max(0, Math.floor(nextTicket.uniqueCode) || 0),
           ),
           total_amount: Math.max(0, Math.floor(nextTicket.totalAmount) || 0),
+          participant_gender: gender,
           status: 'pending_acc',
         })
         .select('*')
@@ -1106,13 +1463,27 @@ export function upsertMyTicket(ticket: ParticipantTicket) {
       }
 
       const confirmed = mapTicketRow(data as TicketRow);
-      cachedMyTicket = confirmed;
-      cachedTickets = mergeTicketLists(
-        [confirmed],
-        cachedTickets.filter((t) => t.ticketCode !== nextTicket.ticketCode),
-      );
+      if (isNgaji) {
+        cachedMyNgajiTicket = confirmed;
+        cachedNgajiTickets = mergeTicketLists(
+          [confirmed],
+          cachedNgajiTickets.filter((t) => t.ticketCode !== nextTicket.ticketCode),
+        );
+      } else {
+        cachedMyTicket = confirmed;
+        cachedTickets = mergeTicketLists(
+          [confirmed],
+          cachedTickets.filter((t) => t.ticketCode !== nextTicket.ticketCode),
+        );
+      }
       emitStoreChange();
     })();
+    return;
+  }
+
+  if (isNgaji) {
+    window.localStorage.setItem(MY_NGAJI_TICKET_STORAGE_KEY, JSON.stringify(nextTicket));
+    emitStoreChange();
     return;
   }
 
@@ -1170,13 +1541,18 @@ export function updateTicketStatus(ticketCode: string, status: TicketStatus) {
         ? { ...item, status, updatedAt: nowIso }
         : item,
     );
+    cachedNgajiTickets = cachedNgajiTickets.map((item) =>
+      item.ticketCode === ticketCode
+        ? { ...item, status, updatedAt: nowIso }
+        : item,
+    );
     if (cachedMyTicket?.ticketCode === ticketCode) {
       cachedMyTicket = { ...cachedMyTicket, status, updatedAt: nowIso };
     }
-    cachedSession = {
-      ...cachedSession,
-      paidSlots: getApprovedCount(cachedTickets),
-    };
+    if (cachedMyNgajiTicket?.ticketCode === ticketCode) {
+      cachedMyNgajiTicket = { ...cachedMyNgajiTicket, status, updatedAt: nowIso };
+    }
+    recomputeCachedPaidSlots();
     emitStoreChange();
 
     void (async () => {
@@ -1222,9 +1598,21 @@ export function toggleTicketTeam(ticketCode: string) {
       nextTeam = item.preferredTeam === 'A' ? 'B' : 'A';
       return { ...item, preferredTeam: nextTeam, updatedAt: nowIso };
     });
+    cachedNgajiTickets = cachedNgajiTickets.map((item) => {
+      if (item.ticketCode !== ticketCode) return item;
+      nextTeam = item.preferredTeam === 'A' ? 'B' : 'A';
+      return { ...item, preferredTeam: nextTeam, updatedAt: nowIso };
+    });
     if (cachedMyTicket?.ticketCode === ticketCode && nextTeam) {
       cachedMyTicket = {
         ...cachedMyTicket,
+        preferredTeam: nextTeam,
+        updatedAt: nowIso,
+      };
+    }
+    if (cachedMyNgajiTicket?.ticketCode === ticketCode && nextTeam) {
+      cachedMyNgajiTicket = {
+        ...cachedMyNgajiTicket,
         preferredTeam: nextTeam,
         updatedAt: nowIso,
       };
@@ -1276,6 +1664,7 @@ export function updateTicketPreferences(
     preferredRole?: 'inti' | 'kiper';
     preferredSlot?: number;
     jerseyNumber?: number;
+    participantGender?: ParticipantGender;
   },
 ): ParticipantTicket | null {
   const nowIso = new Date().toISOString();
@@ -1297,6 +1686,18 @@ export function updateTicketPreferences(
         preferredRole: updates.preferredSlot !== undefined ? (updates.preferredSlot === 0 ? 'kiper' : 'inti') : (updates.preferredRole ?? item.preferredRole),
         preferredSlot: updates.preferredSlot !== undefined ? normalizeSlot(updates.preferredSlot) : item.preferredSlot,
         jerseyNumber: clampedJersey ?? item.jerseyNumber,
+        participantGender: updates.participantGender ?? item.participantGender,
+        updatedAt: nowIso,
+      };
+      return updatedItem;
+    });
+    cachedNgajiTickets = cachedNgajiTickets.map((item) => {
+      if (item.ticketCode !== ticketCode) return item;
+      const g = updates.participantGender ?? item.participantGender ?? 'L';
+      updatedItem = {
+        ...item,
+        participantGender: g,
+        preferredTeam: g === 'P' ? 'B' : 'A',
         updatedAt: nowIso,
       };
       return updatedItem;
@@ -1309,9 +1710,21 @@ export function updateTicketPreferences(
         preferredRole: updates.preferredSlot !== undefined ? (updates.preferredSlot === 0 ? 'kiper' : 'inti') : (updates.preferredRole ?? cachedMyTicket.preferredRole),
         preferredSlot: updates.preferredSlot !== undefined ? normalizeSlot(updates.preferredSlot) : cachedMyTicket.preferredSlot,
         jerseyNumber: clampedJersey ?? cachedMyTicket.jerseyNumber,
+        participantGender: updates.participantGender ?? cachedMyTicket.participantGender,
         updatedAt: nowIso,
       };
       cachedMyTicket = merged;
+      updatedItem = merged;
+    }
+    if (cachedMyNgajiTicket?.ticketCode === ticketCode) {
+      const g = updates.participantGender ?? cachedMyNgajiTicket.participantGender ?? 'L';
+      const merged: ParticipantTicket = updatedItem ?? {
+        ...cachedMyNgajiTicket,
+        participantGender: g,
+        preferredTeam: g === 'P' ? 'B' : 'A',
+        updatedAt: nowIso,
+      };
+      cachedMyNgajiTicket = merged;
       updatedItem = merged;
     }
 
@@ -1331,6 +1744,12 @@ export function updateTicketPreferences(
     }
     if (clampedJersey !== undefined) {
       patch.jersey_number = clampedJersey;
+    }
+    if (updates.participantGender !== undefined) {
+      patch.participant_gender = updates.participantGender;
+      if (cachedNgajiTickets.some((t) => t.ticketCode === ticketCode)) {
+        patch.preferred_team = updates.participantGender === 'P' ? 'B' : 'A';
+      }
     }
 
     if (Object.keys(patch).length > 0) {
@@ -1400,6 +1819,16 @@ export function checkInTicket(ticketCode: string): ParticipantTicket | null {
       };
       return target;
     });
+    cachedNgajiTickets = cachedNgajiTickets.map((item) => {
+      if (item.ticketCode !== ticketCode) return item;
+      wasAlreadyCheckedIn = Boolean(item.checkedInAt);
+      target = {
+        ...item,
+        checkedInAt: item.checkedInAt ?? nowIso,
+        updatedAt: nowIso,
+      };
+      return target;
+    });
 
     if (cachedMyTicket?.ticketCode === ticketCode) {
       const merged: ParticipantTicket = target ?? {
@@ -1409,6 +1838,16 @@ export function checkInTicket(ticketCode: string): ParticipantTicket | null {
       };
       wasAlreadyCheckedIn = wasAlreadyCheckedIn || Boolean(cachedMyTicket.checkedInAt);
       cachedMyTicket = merged;
+      target = merged;
+    }
+    if (cachedMyNgajiTicket?.ticketCode === ticketCode) {
+      const merged: ParticipantTicket = target ?? {
+        ...cachedMyNgajiTicket,
+        checkedInAt: cachedMyNgajiTicket.checkedInAt ?? nowIso,
+        updatedAt: nowIso,
+      };
+      wasAlreadyCheckedIn = wasAlreadyCheckedIn || Boolean(cachedMyNgajiTicket.checkedInAt);
+      cachedMyNgajiTicket = merged;
       target = merged;
     }
 
@@ -1486,13 +1925,16 @@ export function deleteTicket(ticketCode: string) {
     cachedTickets = cachedTickets.filter(
       (item) => item.ticketCode !== ticketCode,
     );
+    cachedNgajiTickets = cachedNgajiTickets.filter(
+      (item) => item.ticketCode !== ticketCode,
+    );
     if (cachedMyTicket?.ticketCode === ticketCode) {
       cachedMyTicket = null;
     }
-    cachedSession = {
-      ...cachedSession,
-      paidSlots: getApprovedCount(cachedTickets),
-    };
+    if (cachedMyNgajiTicket?.ticketCode === ticketCode) {
+      cachedMyNgajiTicket = null;
+    }
+    recomputeCachedPaidSlots();
     emitStoreChange();
 
     void (async () => {
@@ -1522,13 +1964,24 @@ export function deleteTicket(ticketCode: string) {
 }
 
 export function addSimulatedTicket(session: MabarSession): ParticipantTicket {
-  const randomName =
-    SAMPLE_NAMES[Math.floor(Math.random() * SAMPLE_NAMES.length)];
+  const isNgaji = session.gameId === 'ngaji';
+  const gender: ParticipantGender =
+    isNgaji && Math.random() > 0.55 ? 'P' : 'L';
+  const akhwatNames = ['Aisyah Putri', 'Fatimah Azzahra', 'Maryam Nur', 'Siti Khadijah', 'Nadia Rahma'];
+  const randomName = isNgaji && gender === 'P'
+    ? akhwatNames[Math.floor(Math.random() * akhwatNames.length)]
+    : SAMPLE_NAMES[Math.floor(Math.random() * SAMPLE_NAMES.length)];
   const randomWaTail = String(Math.floor(10000000 + Math.random() * 89999999));
   const randomJersey = clampJersey(Math.floor(2 + Math.random() * 97));
-  const randomTeam: 'A' | 'B' = Math.random() > 0.5 ? 'A' : 'B';
+  const randomTeam: 'A' | 'B' = isNgaji
+    ? gender === 'P'
+      ? 'B'
+      : 'A'
+    : Math.random() > 0.5
+      ? 'A'
+      : 'B';
   const rolePool: Array<'inti' | 'kiper'> = ['inti', 'inti', 'inti', 'inti', 'kiper'];
-  const randomRole = rolePool[Math.floor(Math.random() * rolePool.length)];
+  const randomRole = isNgaji ? 'inti' : rolePool[Math.floor(Math.random() * rolePool.length)];
   const uniqueCode = session.basePrice === 0 ? 0 : generateUniqueCode();
 
   const ticket: ParticipantTicket = {
@@ -1543,7 +1996,8 @@ export function addSimulatedTicket(session: MabarSession): ParticipantTicket {
     basePrice: session.basePrice,
     uniqueCode,
     totalAmount: session.basePrice === 0 ? 0 : session.basePrice + uniqueCode,
-    status: session.basePrice === 0 ? 'approved' : 'pending_acc',
+    status: isNgaji ? 'pending_acc' : session.basePrice === 0 ? 'approved' : 'pending_acc',
+    participantGender: gender,
     createdAt: new Date().toISOString(),
   };
 
@@ -1555,11 +2009,12 @@ export function addSimulatedTicket(session: MabarSession): ParticipantTicket {
       return ticket;
     }
 
-    cachedTickets = [ticket, ...cachedTickets];
-    cachedSession = {
-      ...cachedSession,
-      paidSlots: getApprovedCount(cachedTickets),
-    };
+    if (isNgaji) {
+      cachedNgajiTickets = [ticket, ...cachedNgajiTickets];
+    } else {
+      cachedTickets = [ticket, ...cachedTickets];
+    }
+    recomputeCachedPaidSlots();
     emitStoreChange();
 
     void (async () => {
@@ -1577,6 +2032,8 @@ export function addSimulatedTicket(session: MabarSession): ParticipantTicket {
         base_price: ticket.basePrice,
         unique_code: ticket.uniqueCode,
         total_amount: ticket.totalAmount,
+        participant_gender: gender,
+        preferred_slot: isNgaji ? null : undefined,
         status: ticket.status,
       });
 

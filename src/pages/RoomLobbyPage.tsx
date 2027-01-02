@@ -19,6 +19,7 @@ import { MiniArenaPreview } from '../components/lobby/MiniArenaPreview';
 import { LobbySquadList } from '../components/lobby/LobbySquadList';
 import { LobbyQuickChat } from '../components/lobby/LobbyQuickChat';
 import { FormationPitchPicker } from '../components/formation/FormationPitchPicker';
+import { NgajiLobbyView } from '../components/ngaji/NgajiLobbyView';
 import { getSlotMeta } from '../data/formation';
 import { getCheckinPhase, isCheckinClosedPhase, useLobbyCountdown } from '../hooks/useLobbyCountdown';
 import { useAdminAuth } from '../lib/adminAuth';
@@ -29,6 +30,7 @@ import {
   formatRupiah,
   loadLobbyMessages,
   loadMyTicket,
+  loadNgajiSession,
   loadSession,
   loadTickets,
   startMatchNow,
@@ -43,7 +45,7 @@ import type { LobbyChatMessage,
   MabarSession,
   ParticipantTicket, GoalScorerRecord } from '../types/mabar';
 
-export function RoomLobbyPage() {
+function SportRoomLobbyPage() {
   const { code } = useParams<{ code: string }>();
   const urlCode = (code ?? '').trim().toUpperCase();
 
@@ -968,4 +970,23 @@ export function RoomLobbyPage() {
       </main>
     </div>
   );
+}
+
+export function RoomLobbyPage() {
+  const { code } = useParams<{ code: string }>();
+  const urlCode = (code ?? '').trim().toUpperCase();
+  const [ngajiRoomCode, setNgajiRoomCode] = useState(() =>
+    loadNgajiSession().roomCode.toUpperCase(),
+  );
+
+  useEffect(() => {
+    return subscribeStore(() => {
+      setNgajiRoomCode(loadNgajiSession().roomCode.toUpperCase());
+    });
+  }, []);
+
+  if (urlCode && ngajiRoomCode !== '-' && urlCode === ngajiRoomCode) {
+    return <NgajiLobbyView roomCode={urlCode} />;
+  }
+  return <SportRoomLobbyPage />;
 }

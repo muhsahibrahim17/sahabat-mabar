@@ -26,11 +26,14 @@ export function GameCard({
   onEnterLobby,
   onSelectLocked,
 }: GameCardProps) {
+  const isNgaji = game.id === 'ngaji';
   const isPlayable =
     game.id === session.gameId && session.status !== 'unscheduled';
   const countdown = useLobbyCountdown(isPlayable ? session.kickoffAt : '');
   const checkinPhase = getCheckinPhase(session.status, countdown);
-  const isRegistrationClosed = isPlayable && isCheckinClosedPhase(checkinPhase);
+  const isRegistrationClosed =
+    isPlayable &&
+    (isNgaji ? checkinPhase === 'finished' : isCheckinClosedPhase(checkinPhase));
   const isCheckin = isPlayable && session.status === 'checkin_10m';
   const isPlaying = isPlayable && checkinPhase === 'live';
 
@@ -51,7 +54,9 @@ export function GameCard({
       }}
       className={`group flex flex-col overflow-hidden rounded-2xl border transition ${
         isPlayable
-          ? 'border-orange-500/40 bg-[#131a26] shadow-lg shadow-orange-950/30 hover:border-orange-400/70'
+          ? isNgaji
+            ? 'border-emerald-500/45 bg-[#111c20] shadow-lg shadow-emerald-950/35 hover:border-emerald-400/75'
+            : 'border-orange-500/40 bg-[#131a26] shadow-lg shadow-orange-950/30 hover:border-orange-400/70'
           : 'cursor-pointer border-slate-800/90 bg-[#131a26]/85 hover:border-slate-700 hover:bg-[#161f2e]'
       }`}
     >
@@ -106,19 +111,27 @@ export function GameCard({
           <div className="mt-3 flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300">
               <Users className="h-3.5 w-3.5 shrink-0" />
-              {session.paidSlots}/{session.maxSlots} Slot
+              {session.paidSlots}/{session.maxSlots} {isNgaji ? 'Jamaah' : 'Slot'}
             </span>
             {hasApprovedTicket && isPlayable ? (
               <button
                 type="button"
                 onClick={onEnterLobby}
-                className="rounded-lg bg-orange-500 px-3 py-1.5 text-[11px] font-extrabold text-white transition hover:bg-orange-400"
+                className={`rounded-lg px-3 py-1.5 text-[11px] font-extrabold transition ${
+                  isNgaji
+                    ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                    : 'bg-orange-500 text-white hover:bg-orange-400'
+                }`}
               >
-                {checkinPhase === 'live'
-                  ? 'Tonton'
-                  : checkinPhase === 'finished'
+                {isNgaji
+                  ? checkinPhase === 'finished'
                     ? 'Lihat'
-                    : 'Masuk'}
+                    : 'Masuk Surau'
+                  : checkinPhase === 'live'
+                    ? 'Tonton'
+                    : checkinPhase === 'finished'
+                      ? 'Lihat'
+                      : 'Masuk'}
               </button>
             ) : isRegistrationClosed && !hasExistingTicket ? (
               <button
@@ -126,7 +139,9 @@ export function GameCard({
                 disabled
                 title={
                   checkinPhase === 'finished'
-                    ? 'Pertandingan sudah selesai'
+                    ? isNgaji
+                      ? 'Sesi mengaji sudah selesai'
+                      : 'Pertandingan sudah selesai'
                     : checkinPhase === 'live'
                       ? 'Pendaftaran ditutup karena laga sedang Live'
                       : 'Pendaftaran & Check-In ditutup otomatis (sisa <= 04:00)'
@@ -139,9 +154,13 @@ export function GameCard({
               <button
                 type="button"
                 onClick={onJoinActive}
-                className="rounded-lg bg-orange-500 px-3 py-1.5 text-[11px] font-extrabold text-white transition hover:bg-orange-400"
+                className={`rounded-lg px-3 py-1.5 text-[11px] font-extrabold transition ${
+                  isNgaji
+                    ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                    : 'bg-orange-500 text-white hover:bg-orange-400'
+                }`}
               >
-                {hasExistingTicket ? 'Tiket' : 'Gabung'}
+                {hasExistingTicket ? (isNgaji ? 'Status' : 'Tiket') : 'Gabung'}
               </button>
             )}
           </div>
@@ -149,7 +168,9 @@ export function GameCard({
           <div className="mt-3">
             <span className="inline-flex w-full items-center gap-1.5 rounded-lg border border-amber-500/20 bg-amber-500/10 px-2.5 py-1.5 text-[10.5px] font-semibold text-amber-300/90">
               <Lock className="h-3 w-3 shrink-0" />
-              <span className="truncate">Mabar Belum Dijadwalkan</span>
+              <span className="truncate">
+                {isNgaji ? 'Halaqah Belum Dibuka' : 'Mabar Belum Dijadwalkan'}
+              </span>
             </span>
           </div>
         )}

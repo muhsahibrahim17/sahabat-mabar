@@ -2,6 +2,11 @@ import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import { createRoomManager } from './roomManager.mjs';
 import { listSupportedModes } from './modes/registry.mjs';
+import {
+  handleNgajiSyncTurnRequest,
+  handleNgajiTokenRequest,
+  isLiveKitNgajiConfigured,
+} from './livekitNgaji.mjs';
 
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -33,7 +38,8 @@ function applyCors(req, res) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 }
 
 const manager = createRoomManager({
@@ -50,14 +56,46 @@ const server = http.createServer((req, res) => {
   }
   res.setHeader('Content-Type', 'application/json');
 
-  if (req.url === '/health') {
-    res.writeHead(200);
-    res.end(JSON.stringify({ ...manager.getHealth(), modes: listSupportedModes() }));
+  const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+  if (req.method === 'POST' && !isOriginAllowed(req.headers.origin)) {
+    res.writeHead(403);
+    res.end(JSON.stringify({ error: 'Origin not allowed' }));
     return;
   }
-  if (req.url === '/rooms') {
+  if (pathname === '/health') {
+    res.writeHead(200);
+    res.end(
+      JSON.stringify({
+        ...manager.getHealth(),
+        modes: listSupportedModes(),
+        livekitConfigured: isLiveKitNgajiConfigured(),
+      }),
+    );
+    return;
+  }
+  if (pathname === '/rooms') {
     res.writeHead(200);
     res.end(JSON.stringify({ rooms: manager.getRoomsSummary() }));
+    return;
+  }
+  if (pathname === '/api/ngaji/token') {
+    void handleNgajiTokenRequest(req, res).catch((err) => {
+      console.error('[NGAJI_TOKEN_ERR]', err);
+      if (!res.headersSent) {
+        res.writeHead(500);
+        res.end(JSON.stringify({ error: 'Kesalahan internal server.' }));
+      }
+    });
+    return;
+  }
+  if (pathname === '/api/ngaji/sync-turn') {
+    void handleNgajiSyncTurnRequest(req, res).catch((err) => {
+      console.error('[NGAJI_SYNC_ERR]', err);
+      if (!res.headersSent) {
+        res.writeHead(500);
+        res.end(JSON.stringify({ error: 'Kesalahan internal server.' }));
+      }
+    });
     return;
   }
   res.writeHead(404);

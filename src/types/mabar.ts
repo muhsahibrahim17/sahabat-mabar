@@ -35,6 +35,10 @@ export type SessionStatus =
   | 'playing'
   | 'finished';
 
+export type NgajiSessionType = 'tadarus' | 'tahsin' | 'setoran' | 'kajian';
+
+export type ParticipantGender = 'L' | 'P';
+
 export interface GoalScorerRecord {
   team: 'A' | 'B';
   name: string;
@@ -69,6 +73,13 @@ export interface MabarSession {
   adBannerMain?: string;
   adBannerSub?: string;
   adBannerLogoUrl?: string;
+  ngajiSessionType?: NgajiSessionType;
+  ngajiTarget?: string;
+  ngajiUstadzName?: string;
+  ngajiBookmark?: string;
+  ngajiCurrentTicketCode?: string | null;
+  ngajiTurnStartedAt?: string | null;
+  ngajiRound?: number;
   updatedAt?: string;
 }
 
@@ -91,6 +102,9 @@ export interface ParticipantTicket {
   createdAt: string;
   updatedAt?: string;
   checkedInAt?: string;
+  participantGender?: ParticipantGender;
+  ngajiTurnOrder?: number | null;
+  ngajiTurnDone?: boolean;
 }
 
 export interface LobbyChatMessage {

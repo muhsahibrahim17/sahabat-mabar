@@ -17,6 +17,7 @@ import { Navbar } from '../components/layout/Navbar';
 import { GameCard } from '../components/dashboard/GameCard';
 import { UpcomingMatchRow } from '../components/dashboard/UpcomingMatchRow';
 import { QrisPaymentModal } from '../components/payment/QrisPaymentModal';
+import { NgajiRegisterModal } from '../components/ngaji/NgajiRegisterModal';
 import { GAMES_CATALOG } from '../data/games';
 import {
   getCheckinPhase,
@@ -24,10 +25,13 @@ import {
   useLobbyCountdown,
 } from '../hooks/useLobbyCountdown';
 import {
+  clearMyNgajiTicket,
   clearMyTicket,
   subscribeStoreError,
   getGameById,
+  loadMyNgajiTicket,
   loadMyTicket,
+  loadNgajiSession,
   loadSession,
   subscribeStore,
   upsertMyTicket,
@@ -44,7 +48,14 @@ export function DashboardPage() {
   const [activeTicket, setActiveTicket] = useState<ParticipantTicket | null>(
     () => loadMyTicket(),
   );
+  const [ngajiSession, setNgajiSession] = useState<MabarSession>(() =>
+    loadNgajiSession(),
+  );
+  const [myNgajiTicket, setMyNgajiTicket] = useState<ParticipantTicket | null>(
+    () => loadMyNgajiTicket(),
+  );
   const [isQrisOpen, setIsQrisOpen] = useState(false);
+  const [isNgajiModalOpen, setIsNgajiModalOpen] = useState(false);
   const [lockedGame, setLockedGame] = useState<GameItem | null>(null);
 
   const [selectedActivity, setSelectedActivity] = useState('all');
@@ -55,6 +66,8 @@ export function DashboardPage() {
     const unsubStore = subscribeStore(() => {
       setSession(loadSession());
       setActiveTicket(loadMyTicket());
+      setNgajiSession(loadNgajiSession());
+      setMyNgajiTicket(loadMyNgajiTicket());
     });
     const unsubErr = subscribeStoreError((msg) => {
       window.alert(msg);
@@ -79,6 +92,9 @@ export function DashboardPage() {
         ? 'Pertandingan sedang berlangsung (Auto-Play Live). Pendaftaran baru sudah ditutup.'
         : 'Pendaftaran & Check-In sudah ditutup otomatis (sisa waktu ≤ 04:00).';
 
+  const isNgajiActive = ngajiSession.status !== 'unscheduled';
+  const hasApprovedNgajiTicket = myNgajiTicket?.status === 'approved';
+
   const handleOpenJoinModal = () => {
     if (activeTicket) {
       setIsQrisOpen(true);
@@ -95,12 +111,31 @@ export function DashboardPage() {
     setIsQrisOpen(true);
   };
 
+  const handleOpenNgajiModal = () => {
+    if (myNgajiTicket) {
+      setIsNgajiModalOpen(true);
+      return;
+    }
+    if (!isNgajiActive) {
+      setLockedGame(getGameById('ngaji'));
+      return;
+    }
+    if (ngajiSession.status === 'finished') {
+      window.alert('Sesi mengaji ini sudah selesai.');
+      return;
+    }
+    setIsNgajiModalOpen(true);
+  };
+
   const filteredGames = useMemo(() => {
     return GAMES_CATALOG.filter((game) => {
       if (selectedActivity !== 'all' && game.id !== selectedActivity) {
         return false;
       }
-      const isPlayable = game.id === session.gameId && isSessionActive;
+      const isPlayable =
+        game.id === 'ngaji'
+          ? isNgajiActive
+          : game.id === session.gameId && isSessionActive;
       if (selectedSchedule === 'active' && !isPlayable) {
         return false;
       }
@@ -109,14 +144,20 @@ export function DashboardPage() {
       }
       return true;
     });
-  }, [selectedActivity, selectedSchedule, isSessionActive, session.gameId]);
+  }, [
+    selectedActivity,
+    selectedSchedule,
+    isSessionActive,
+    isNgajiActive,
+    session.gameId,
+  ]);
 
   const upcomingLockedPreviews = useMemo(() => {
-    return GAMES_CATALOG.filter((game) => game.id !== session.gameId).slice(
-      0,
-      2,
-    );
-  }, [session.gameId]);
+    return GAMES_CATALOG.filter(
+      (game) =>
+        game.id !== session.gameId && !(isNgajiActive && game.id === 'ngaji'),
+    ).slice(0, 2);
+  }, [session.gameId, isNgajiActive]);
 
   const handleSaveTicket = (ticket: ParticipantTicket) => {
     upsertMyTicket(ticket);
@@ -300,18 +341,33 @@ export function DashboardPage() {
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
-              {filteredGames.map((game) => (
-                <GameCard
-                  key={game.id}
-                  game={game}
-                  session={session}
-                  hasApprovedTicket={hasApprovedTicket}
-                  hasExistingTicket={Boolean(activeTicket)}
-                  onJoinActive={handleOpenJoinModal}
-                  onEnterLobby={() => navigate(`/room/${session.roomCode}`)}
-                  onSelectLocked={(selected) => setLockedGame(selected)}
-                />
-              ))}
+              {filteredGames.map((game) => {
+                const isNgajiCard = game.id === 'ngaji';
+                return (
+                  <GameCard
+                    key={game.id}
+                    game={game}
+                    session={isNgajiCard ? ngajiSession : session}
+                    hasApprovedTicket={
+                      isNgajiCard ? hasApprovedNgajiTicket : hasApprovedTicket
+                    }
+                    hasExistingTicket={
+                      isNgajiCard
+                        ? Boolean(myNgajiTicket)
+                        : Boolean(activeTicket)
+                    }
+                    onJoinActive={
+                      isNgajiCard ? handleOpenNgajiModal : handleOpenJoinModal
+                    }
+                    onEnterLobby={() =>
+                      navigate(
+                        `/room/${isNgajiCard ? ngajiSession.roomCode : session.roomCode}`,
+                      )
+                    }
+                    onSelectLocked={(selected) => setLockedGame(selected)}
+                  />
+                );
+              })}
             </div>
           )}
         </section>
@@ -418,6 +474,25 @@ export function DashboardPage() {
           onClose={() => setIsQrisOpen(false)}
           onTicketCreated={handleSaveTicket}
           onResetTicket={handleResetTicket}
+        />
+      )}
+
+      {isNgajiModalOpen && (
+        <NgajiRegisterModal
+          session={ngajiSession}
+          existingTicket={myNgajiTicket}
+          onClose={() => setIsNgajiModalOpen(false)}
+          onTicketCreated={(ticket) => {
+            upsertMyTicket(ticket);
+            setMyNgajiTicket(ticket);
+            setNgajiSession(loadNgajiSession());
+          }}
+          onResetTicket={() => {
+            clearMyNgajiTicket();
+            setMyNgajiTicket(null);
+            setNgajiSession(loadNgajiSession());
+          }}
+          onEnterLobby={() => navigate(`/room/${ngajiSession.roomCode}`)}
         />
       )}
 

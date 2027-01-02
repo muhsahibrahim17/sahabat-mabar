@@ -16,6 +16,7 @@ import {
 import { ScheduleControlTab } from '../components/admin/ScheduleControlTab';
 import { PaymentsQueueTab } from '../components/admin/PaymentsQueueTab';
 import { SquadBoardTab } from '../components/admin/SquadBoardTab';
+import { NgajiAdminSection } from '../components/ngaji/NgajiAdminSection';
 import { signOutAdmin, useAdminAuth } from '../lib/adminAuth';
 import { isSupabaseConfigured } from '../lib/supabase';
 import {
@@ -24,6 +25,8 @@ import {
   deleteTicket,
   formatRupiah,
   getGameById,
+  loadNgajiSession,
+  loadNgajiTickets,
   loadSession,
   loadTickets,
   saveSession,
@@ -51,9 +54,16 @@ const STATUS_LABEL_MAP: Record<SessionStatus, string> = {
 export function AdminPanelPage() {
   const navigate = useNavigate();
   const [logoFailed, setLogoFailed] = useState(false);
+  const [adminMode, setAdminMode] = useState<'sport' | 'ngaji'>('sport');
   const [activeTab, setActiveTab] = useState<AdminTab>('verifikasi');
   const [session, setSession] = useState<MabarSession>(() => loadSession());
   const [tickets, setTickets] = useState<ParticipantTicket[]>(() => loadTickets());
+  const [ngajiSession, setNgajiSession] = useState<MabarSession>(() =>
+    loadNgajiSession(),
+  );
+  const [ngajiTickets, setNgajiTickets] = useState<ParticipantTicket[]>(() =>
+    loadNgajiTickets(),
+  );
   const [toast, setToast] = useState('');
 
   const { auth } = useAdminAuth();
@@ -62,6 +72,8 @@ export function AdminPanelPage() {
     const unsubStore = subscribeStore(() => {
       setSession(loadSession());
       setTickets(loadTickets());
+      setNgajiSession(loadNgajiSession());
+      setNgajiTickets(loadNgajiTickets());
     });
     const unsubErr = subscribeStoreError((msg) => {
       setToast(msg);
@@ -208,6 +220,44 @@ export function AdminPanelPage() {
           </div>
         )}
 
+        {/* Pemisah Mode Panel Admin: Olahraga vs Halaqah Mengaji */}
+        <section className="flex flex-wrap gap-2 rounded-2xl border border-slate-800 bg-[#0d141e] p-2">
+          <button
+            type="button"
+            onClick={() => setAdminMode('sport')}
+            className={`inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-extrabold transition sm:flex-none ${
+              adminMode === 'sport'
+                ? 'bg-orange-500 text-white shadow'
+                : 'text-slate-300 hover:bg-slate-800/70'
+            }`}
+          >
+            <span>Olahraga &amp; Sepak Bola</span>
+            {kpi.pendingCount > 0 && (
+              <span className="rounded-full bg-black/35 px-2 py-0.5 font-mono text-[10px]">
+                {kpi.pendingCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setAdminMode('ngaji')}
+            className={`inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-extrabold transition sm:flex-none ${
+              adminMode === 'ngaji'
+                ? 'bg-emerald-500 text-slate-950 shadow'
+                : 'text-slate-300 hover:bg-slate-800/70'
+            }`}
+          >
+            <span>Halaqah Mengaji (Surau 3D)</span>
+            {ngajiTickets.filter((t) => t.status === 'pending_acc').length > 0 && (
+              <span className="rounded-full bg-black/25 px-2 py-0.5 font-mono text-[10px]">
+                {ngajiTickets.filter((t) => t.status === 'pending_acc').length}
+              </span>
+            )}
+          </button>
+        </section>
+
+        {adminMode === 'sport' ? (
+        <>
         {/* KPI Ringkas */}
         <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <div className="rounded-2xl border border-slate-800 bg-[#131a26] p-4">
@@ -336,6 +386,14 @@ export function AdminPanelPage() {
             session={session}
             tickets={tickets}
             onToggleTeam={handleToggleTeam}
+          />
+        )}
+        </>
+        ) : (
+          <NgajiAdminSection
+            session={ngajiSession}
+            tickets={ngajiTickets}
+            onNotify={showToast}
           />
         )}
       </main>

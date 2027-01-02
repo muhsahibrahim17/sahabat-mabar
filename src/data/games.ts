@@ -157,3 +157,44 @@ export function createDemoSession(status: SessionStatus): MabarSession {
     status: 'open_registration',
   };
 }
+
+export function createDemoNgajiSession(status: SessionStatus): MabarSession {
+  const now = Date.now();
+  return {
+    id: 'ngaji-session-01',
+    gameId: 'ngaji',
+    title: 'Halaqah Mengaji Bersama',
+    roomCode: 'NGJ01',
+    scheduledLabel:
+      status === 'unscheduled'
+        ? 'Jadwal Mengaji Belum Dibuka'
+        : status === 'playing'
+          ? 'Halaqah Sedang Berlangsung'
+          : status === 'finished'
+            ? 'Sesi Mengaji Selesai'
+            : "Sabtu, 19:30 WITA (Ba'da Isya)",
+    kickoffAt:
+      status === 'open_registration'
+        ? new Date(now + 2 * 60 * 60 * 1000).toISOString()
+        : status === 'checkin_10m'
+          ? new Date(now + 10 * 60 * 1000).toISOString()
+          : '',
+    basePrice: 0,
+    maxSlots: 24,
+    paidSlots: 0,
+    teamAName: 'Ikhwan',
+    teamBName: 'Akhwat',
+    status,
+    scoreA: 0,
+    scoreB: 0,
+    refereeNote:
+      'Siapkan mushaf & pastikan suasana tenang. Mic menyala otomatis sesuai giliran.',
+    ngajiSessionType: 'tadarus',
+    ngajiTarget: 'QS. Al-Mulk: 1–30',
+    ngajiUstadzName: 'Ustadz',
+    ngajiBookmark: '',
+    ngajiCurrentTicketCode: null,
+    ngajiTurnStartedAt: null,
+    ngajiRound: 1,
+  };
+}

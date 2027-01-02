@@ -32,6 +32,8 @@ import type {
   ParticipantTicket,
   SessionStatus,
 } from '../../types/mabar';
+import { getNgajiSessionModeMeta } from '../../lib/ngajiSessionModes';
+import { NgajiSessionModePanel } from './NgajiSessionModePanel';
 
 interface NgajiAdminSectionProps {
   session: MabarSession;
@@ -146,6 +148,7 @@ export function NgajiAdminSection({
 
   const handleSaveSchedule = () => {
     const parsedSlots = Math.min(40, Math.max(2, Number(maxSlots) || 24));
+    const nextRoomCode = (roomCode.trim().toUpperCase() || 'NGJ01').replace(/\s+/g, '');
     const kickoffIso = kickoffLocal
       ? new Date(kickoffLocal).toISOString()
       : '';
@@ -153,7 +156,7 @@ export function NgajiAdminSection({
       ...session,
       gameId: 'ngaji',
       title: title.trim() || 'Halaqah Mengaji Bersama',
-      roomCode: (roomCode.trim().toUpperCase() || 'NGJ01').replace(/\s+/g, ''),
+      roomCode: nextRoomCode,
       scheduledLabel: scheduledLabel.trim(),
       kickoffAt: kickoffIso,
       basePrice: 0,
@@ -167,7 +170,18 @@ export function NgajiAdminSection({
       ngajiBookmark: bookmark.trim(),
       refereeNote: note.trim(),
     });
-    notify('Pengaturan Halaqah Mengaji disimpan.');
+    void syncNgajiVoiceTurn(
+      nextRoomCode,
+      session.ngajiCurrentTicketCode ?? null,
+      session.ngajiUstadzTicketCode ?? null,
+      sessionType,
+    );
+    const savedMeta = getNgajiSessionModeMeta(sessionType);
+    notify(
+      savedMeta.isOneWay
+        ? 'Mode Kajian aktif: mic jamaah dikunci satu arah.'
+        : `Pengaturan ${savedMeta.label} disimpan.`,
+    );
   };
 
   const handleSaveBookmark = () => {
@@ -179,13 +193,22 @@ export function NgajiAdminSection({
   };
 
   const handlePickReader = (ticketCode: string) => {
+    if (getNgajiSessionModeMeta(session.ngajiSessionType).isOneWay) {
+      notify('Mode Kajian bersifat satu arah — hanya Admin & Ustadz Pemateri yang berbicara.');
+      return;
+    }
     saveSession({
       ...session,
       ngajiCurrentTicketCode: ticketCode,
       ngajiTurnStartedAt: new Date().toISOString(),
     });
     updateNgajiTurnState(ticketCode, { ngajiTurnDone: false });
-    void syncNgajiVoiceTurn(session.roomCode, ticketCode);
+    void syncNgajiVoiceTurn(
+      session.roomCode,
+      ticketCode,
+      undefined,
+      session.ngajiSessionType ?? 'tadarus',
+    );
     notify('Giliran baca & mic dipindahkan.');
   };
 
@@ -201,7 +224,13 @@ export function NgajiAdminSection({
       (t) =>
         t.ticketCode !== session.ngajiCurrentTicketCode && !t.ngajiTurnDone,
     );
+    const activeModeMeta = getNgajiSessionModeMeta(session.ngajiSessionType);
+    if (activeModeMeta.isOneWay) {
+      notify('Mode Kajian bersifat satu arah — giliran baca jamaah dinonaktifkan.');
+      return;
+    }
     const autoAdvance =
+      activeModeMeta.autoAdvanceAllowed &&
       Boolean(activeReader) &&
       (session.ngajiTurnMode ?? 'per_halaman') === 'per_halaman' &&
       (session.ngajiAutoAdvancePage ?? true);
@@ -216,7 +245,12 @@ export function NgajiAdminSection({
         ngajiTurnStartedAt: new Date().toISOString(),
         ngajiCurrentPage: nextPage,
       });
-      void syncNgajiVoiceTurn(session.roomCode, nextCandidate.ticketCode);
+      void syncNgajiVoiceTurn(
+        session.roomCode,
+        nextCandidate.ticketCode,
+        undefined,
+        activeModeMeta.id,
+      );
       notify(
         `Giliran baca: ${nextCandidate.playerName}${autoAdvance && nextPage !== currentPage ? ` • Hal. ${nextPage}` : ''}`,
       );
@@ -237,7 +271,12 @@ export function NgajiAdminSection({
       ngajiTurnStartedAt: new Date().toISOString(),
       ngajiCurrentPage: nextPage,
     });
-    void syncNgajiVoiceTurn(session.roomCode, first.ticketCode);
+    void syncNgajiVoiceTurn(
+      session.roomCode,
+      first.ticketCode,
+      undefined,
+      activeModeMeta.id,
+    );
     notify(
       `Putaran ${nextRound} dimulai dari ${first.playerName}${autoAdvance && nextPage !== currentPage ? ` • Hal. ${nextPage}` : ''}.`,
     );
@@ -289,16 +328,18 @@ export function NgajiAdminSection({
       ...session,
       ngajiUstadzTicketCode: nextCode,
     });
+    const activeModeMeta = getNgajiSessionModeMeta(session.ngajiSessionType);
     void syncNgajiVoiceTurn(
       session.roomCode,
       session.ngajiCurrentTicketCode ?? null,
       nextCode,
+      activeModeMeta.id,
     );
     const target = approvedQueue.find((t) => t.ticketCode === ticketCode);
     notify(
       nextCode
-        ? `${target?.playerName ?? ticketCode} ditunjuk sebagai Ustadz (bebas Mic Koreksi & kontrol Mushaf/Timer).`
-        : 'Penunjukan Ustadz dicabut.',
+        ? `${target?.playerName ?? ticketCode} ditunjuk sebagai ${activeModeMeta.ustadzTitle}.`
+        : `Penunjukan ${activeModeMeta.ustadzTitle} dicabut.`,
     );
   };
 
@@ -312,6 +353,8 @@ export function NgajiAdminSection({
   const ustadzDisplayLabel = ustadzTicket
     ? `${ustadzTicket.playerName} (${ustadzTicket.ticketCode})`
     : null;
+  const activeModeMeta = getNgajiSessionModeMeta(session.ngajiSessionType);
+  const draftModeMeta = getNgajiSessionModeMeta(sessionType);
 
   return (
     <div className="space-y-6">
@@ -427,6 +470,9 @@ export function NgajiAdminSection({
                 </option>
               ))}
             </select>
+            <span className="block text-[10px] leading-snug text-emerald-300/90">
+              {draftModeMeta.ustadzTitle} • {draftModeMeta.description}
+            </span>
           </label>
 
           <label className="space-y-1 text-xs">
@@ -610,7 +656,13 @@ export function NgajiAdminSection({
       <section className="rounded-2xl border border-slate-800 bg-[#131a26] p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-black text-white">
-            Urutan Giliran Baca ({approvedQueue.length} Jamaah)
+            {activeModeMeta.isOneWay
+              ? `Daftar Jamaah (${approvedQueue.length}) — Tunjuk ${activeModeMeta.ustadzTitle}`
+              : activeModeMeta.id === 'tahsin'
+                ? `Urutan Giliran Tahsin (${approvedQueue.length} Santri)`
+                : activeModeMeta.id === 'setoran'
+                  ? `Urutan Giliran Setoran (${approvedQueue.length} Santri)`
+                  : `Urutan Giliran Baca (${approvedQueue.length} Jamaah)`}
           </h3>
           <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300">
             Di Surau hanya tampil: Ikhwan / Akhwat / Ustadz
@@ -651,7 +703,7 @@ export function NgajiAdminSection({
                         {item.playerName}
                         {isDesignatedUstadz && (
                           <span className="ml-2 rounded bg-amber-500/25 px-1.5 py-0.5 text-[9px] font-black text-amber-200">
-                            USTADZ
+                            {activeModeMeta.ustadzBadge}
                           </span>
                         )}
                         {isCurrent && (
@@ -700,6 +752,7 @@ export function NgajiAdminSection({
                     <button
                       type="button"
                       onClick={() => void handleToggleUstadz(item.ticketCode)}
+                      title={activeModeMeta.ustadzTitle}
                       className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition ${
                         isDesignatedUstadz
                           ? 'border border-amber-400/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
@@ -711,13 +764,15 @@ export function NgajiAdminSection({
                         {isDesignatedUstadz ? 'Cabut Ustadz' : 'Jadikan Ustadz'}
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handlePickReader(item.ticketCode)}
-                      className="rounded-lg bg-emerald-500/20 px-2.5 py-1.5 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/30"
-                    >
-                      Tunjuk Mic
-                    </button>
+                    {!activeModeMeta.isOneWay && (
+                      <button
+                        type="button"
+                        onClick={() => handlePickReader(item.ticketCode)}
+                        className="rounded-lg bg-emerald-500/20 px-2.5 py-1.5 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/30"
+                      >
+                        Tunjuk Mic
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -725,6 +780,25 @@ export function NgajiAdminSection({
           </div>
         )}
       </section>
+
+      {/* Panel Catatan Koreksi Tahsin / Nilai Setoran / Poin Kajian */}
+      {activeModeMeta.showsNotesPanel && (
+        <NgajiSessionModePanel
+          sessionId={session.id}
+          roomCode={session.roomCode}
+          sessionType={activeModeMeta.id}
+          currentPage={Math.min(604, Math.max(1, session.ngajiCurrentPage ?? 1))}
+          isModerator={true}
+          showRealNames={true}
+          approvedTickets={approvedQueue}
+          activeReaderTicketCode={session.ngajiCurrentTicketCode ?? null}
+          myTicketCode={null}
+          getAnonLabel={(code, gender) =>
+            surauAliasMap.get(code) ?? (gender === 'P' ? 'Akhwat' : 'Ikhwan')
+          }
+          onNotify={notify}
+        />
+      )}
 
       {/* Daftar Pendaftar & ACC Jamaah */}
       <section className="rounded-2xl border border-slate-800 bg-[#131a26] p-5">

@@ -36,8 +36,7 @@ import {
   Sparkles,
   Users,
   Volume2,
-  VolumeX,
-} from 'lucide-react';
+  VolumeX, Eye, EyeOff } from 'lucide-react';
 import { Arena3DSurau } from '../lobby/Arena3DSurau';
 import { MushafViewer } from './MushafViewer';
 import { useAdminAuth } from '../../lib/adminAuth';
@@ -62,6 +61,8 @@ import type {
   MabarSession,
   ParticipantTicket,
 } from '../../types/mabar';
+import { getNgajiSessionModeMeta, normalizeNgajiSessionType } from '../../lib/ngajiSessionModes';
+import { NgajiSessionModePanel } from './NgajiSessionModePanel';
 
 interface NgajiLobbyViewProps {
   roomCode: string;
@@ -148,6 +149,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
   const [activeSpeakerLevel, setActiveSpeakerLevel] = useState(0);
   const [connectedCount, setConnectedCount] = useState(0);
   const [remoteAudioCount, setRemoteAudioCount] = useState(0);
+  const [hafalanHidden, setHafalanHidden] = useState(false);
   const [localMicPublished, setLocalMicPublished] = useState(false);
   const volumeRef = useRef(1);
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
@@ -202,6 +204,10 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
       : (session.ngajiTimerRemainingSec ?? null);
   const effectiveTurnMode =
     liveMeta.ngajiTurnMode ?? session.ngajiTurnMode ?? 'per_halaman';
+  const effectiveSessionType = normalizeNgajiSessionType(session.ngajiSessionType);
+  const modeMeta = getNgajiSessionModeMeta(effectiveSessionType);
+  const isKajianMode = modeMeta.isOneWay;
+  const isSetoranMode = modeMeta.allowsHafalanBlur;
 
   useEffect(() => {
     const sync = () => {
@@ -455,7 +461,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
   const isUstadzRole = isAdmin || isDesignatedUstadz;
   const canJoinAudio = isAdmin || hasApprovedAccess;
   const isMyTurn = Boolean(
-    !isUstadzRole && myTicket && activeReader?.ticketCode === myTicket.ticketCode,
+    !isUstadzRole && !isKajianMode && myTicket && activeReader?.ticketCode === myTicket.ticketCode,
   );
   const canCheckIn = Boolean(
     hasApprovedAccess &&
@@ -928,7 +934,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
   );
 
   const handleNextTurn = () => {
-    if (!isUstadzRole || approvedQueue.length === 0) return;
+    if (!isUstadzRole || isKajianMode || approvedQueue.length === 0) return;
     const curIdx = approvedQueue.findIndex(
       (t) => t.ticketCode === effectiveCurrentTicketCode,
     );
@@ -937,6 +943,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     const wrapped = curIdx >= 0 && nextIdx === 0;
     const nextRound = wrapped ? effectiveRound + 1 : effectiveRound;
     const shouldAdvancePage =
+      modeMeta.autoAdvanceAllowed &&
       autoAdvanceLocal &&
       curIdx >= 0 &&
       effectiveTurnMode === 'per_halaman' &&
@@ -958,19 +965,29 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
         ngajiCurrentPage: nextPage,
       },
     );
-    void syncNgajiVoiceTurn(session.roomCode, nextReader.ticketCode);
+    void syncNgajiVoiceTurn(
+      session.roomCode,
+      nextReader.ticketCode,
+      undefined,
+      effectiveSessionType,
+    );
     showToast(
       `Giliran: ${getAnonLabel(nextReader.ticketCode, nextReader.participantGender, false)}${shouldAdvancePage ? ` • Hal. ${nextPage}` : ''}`,
     );
   };
 
   const handlePickReader = (ticketCode: string) => {
-    if (!isUstadzRole) return;
+    if (!isUstadzRole || isKajianMode) return;
     void pushModeratorUpdate(
       { p_set_current_ticket: true, p_current_ticket_code: ticketCode },
       { ngajiCurrentTicketCode: ticketCode },
     );
-    void syncNgajiVoiceTurn(session.roomCode, ticketCode);
+    void syncNgajiVoiceTurn(
+      session.roomCode,
+      ticketCode,
+      undefined,
+      effectiveSessionType,
+    );
     const t = approvedQueue.find((item) => item.ticketCode === ticketCode);
     showToast(`Mic pindah ke ${getAnonLabel(ticketCode, t?.participantGender, false)}.`);
   };
@@ -1439,15 +1456,69 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
         {/* Grid Utama */}
         <div className="grid gap-4 lg:grid-cols-3">
           <div className="space-y-4 lg:col-span-2">
+            {isSetoranMode && (viewMode === 'split' || viewMode === 'mushaf') && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2">
+                <span className="text-[11px] font-bold text-amber-200">
+                  Mode Setoran Hafalan — samarkan ayat saat menyetor agar hafalan teruji.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setHafalanHidden((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-[#0b1012] px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/20"
+                >
+                  {hafalanHidden ? (
+                    <>
+                      <Eye className="h-3.5 w-3.5" />
+                      <span>Tampilkan Ayat</span>
+                    </>
+                  ) : (
+                    <>
+                      <EyeOff className="h-3.5 w-3.5" />
+                      <span>Samarkan Ayat</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
             {viewMode === 'split' && (
               <div className="grid gap-4 xl:grid-cols-2">
-                <MushafViewer
-                  page={effectiveCurrentPage}
-                  canControl={isUstadzRole}
-                  onChangePage={handleChangePage}
-                  onSetBookmark={isUstadzRole ? handleSetBookmark : undefined}
-                  bookmarkLabel={effectiveBookmark}
-                />
+                <div className={isSetoranMode && hafalanHidden ? 'relative' : ''}>
+                  <div
+                    className={
+                      isSetoranMode && hafalanHidden
+                        ? 'pointer-events-none select-none opacity-35 blur-md transition'
+                        : 'transition'
+                    }
+                  >
+                    <MushafViewer
+                      page={effectiveCurrentPage}
+                      canControl={isUstadzRole}
+                      onChangePage={handleChangePage}
+                      onSetBookmark={isUstadzRole ? handleSetBookmark : undefined}
+                      bookmarkLabel={effectiveBookmark}
+                    />
+                  </div>
+                  {isSetoranMode && hafalanHidden && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-2xl bg-[#0b1012]/45 p-4 text-center backdrop-blur-[2px]">
+                      <EyeOff className="h-6 w-6 text-amber-300" />
+                      <p className="text-xs font-black text-white">
+                        Mode Hafalan Aktif (Hal. {effectiveCurrentPage})
+                      </p>
+                      <p className="text-[11px] text-slate-300">
+                        Ayat disamarkan selama setoran.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setHafalanHidden(false)}
+                        className="mt-1 inline-flex items-center gap-1 rounded-lg bg-amber-400 px-3 py-1.5 text-[11px] font-extrabold text-slate-950 hover:bg-amber-300"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Tampilkan Ayat</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
                 <Arena3DSurau
                   session={anonymizedSession}
                   approvedTickets={anonymizedQueue}
@@ -1461,13 +1532,42 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
             )}
 
             {viewMode === 'mushaf' && (
-              <MushafViewer
-                page={effectiveCurrentPage}
-                canControl={isUstadzRole}
-                onChangePage={handleChangePage}
-                onSetBookmark={isUstadzRole ? handleSetBookmark : undefined}
-                bookmarkLabel={effectiveBookmark}
-              />
+              <div className={isSetoranMode && hafalanHidden ? 'relative' : ''}>
+                <div
+                  className={
+                    isSetoranMode && hafalanHidden
+                      ? 'pointer-events-none select-none opacity-35 blur-md transition'
+                      : 'transition'
+                  }
+                >
+                  <MushafViewer
+                    page={effectiveCurrentPage}
+                    canControl={isUstadzRole}
+                    onChangePage={handleChangePage}
+                    onSetBookmark={isUstadzRole ? handleSetBookmark : undefined}
+                    bookmarkLabel={effectiveBookmark}
+                  />
+                </div>
+                {isSetoranMode && hafalanHidden && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-2xl bg-[#0b1012]/45 p-4 text-center backdrop-blur-[2px]">
+                    <EyeOff className="h-6 w-6 text-amber-300" />
+                    <p className="text-xs font-black text-white">
+                      Mode Hafalan Aktif (Hal. {effectiveCurrentPage})
+                    </p>
+                    <p className="text-[11px] text-slate-300">
+                      Ayat disamarkan selama setoran.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setHafalanHidden(false)}
+                      className="mt-1 inline-flex items-center gap-1 rounded-lg bg-amber-400 px-3 py-1.5 text-[11px] font-extrabold text-slate-950 hover:bg-amber-300"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      <span>Tampilkan Ayat</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
 
             {viewMode === '3d' && (
@@ -1577,21 +1677,27 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
                   </div>
                   <div>
                     <p className="text-xs font-black text-white">
-                      {isUstadzRole
-                        ? isMicEnabled
-                          ? 'Mic Koreksi Ustadz AKTIF'
+                      {isKajianMode
+                        ? isUstadzRole
+                          ? isMicEnabled
+                            ? 'Mic Pemateri Kajian AKTIF (1 Arah)'
+                            : `${modeMeta.ustadzTitle} — Siap Bicara`
+                          : 'Mode Kajian — Menyimak (Satu Arah)'
+                        : isUstadzRole
+                          ? isMicEnabled
+                            ? 'Mic Koreksi Ustadz AKTIF'
+                            : activeReader
+                              ? `Membaca: ${getAnonLabel(activeReader.ticketCode, activeReader.participantGender)}`
+                              : 'Menunggu Pilihan Pembaca'
                           : activeReader
-                            ? `Membaca: ${getAnonLabel(activeReader.ticketCode, activeReader.participantGender)}`
-                            : 'Menunggu Pilihan Pembaca'
-                        : activeReader
-                          ? isMyTurn
-                            ? isMicEnabled
-                              ? 'Giliranmu Membaca (Mic ON)'
-                              : userSelfMuted
-                                ? 'Giliranmu (Mic Dijeda)'
-                                : 'Giliranmu Membaca...'
-                            : `Membaca: ${getAnonLabel(activeReader.ticketCode, activeReader.participantGender)}`
-                          : 'Menunggu Ustadz Memilih Pembaca'}
+                            ? isMyTurn
+                              ? isMicEnabled
+                                ? 'Giliranmu Membaca (Mic ON)'
+                                : userSelfMuted
+                                  ? 'Giliranmu (Mic Dijeda)'
+                                  : 'Giliranmu Membaca...'
+                              : `Membaca: ${getAnonLabel(activeReader.ticketCode, activeReader.participantGender)}`
+                            : 'Menunggu Ustadz Memilih Pembaca'}
                     </p>
                     <p className="flex items-center gap-1 text-[11px] text-slate-400">
                       <Volume2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
@@ -1599,13 +1705,17 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
                         {voiceStatus === 'error'
                           ? voiceError || 'Gagal menyambung audio LiveKit.'
                           : voiceStatus === 'connected'
-                            ? isUstadzRole
-                              ? `Audio HD (${connectedCount} hadir • Masuk: ${remoteAudioCount} • Kirim: ${localMicPublished ? 'ON' : 'OFF'}) • Bebas Mic Koreksi.`
-                              : isMyTurn
-                                ? canPublishMic
-                                  ? `Mic aktif (${connectedCount} hadir • Masuk: ${remoteAudioCount} • Kirim: ${localMicPublished ? 'ON' : 'OFF'}).`
-                                  : 'Menunggu server membuka mic...'
-                                : `Mode penyimak (${connectedCount} hadir • Masuk: ${remoteAudioCount}) — mic terkunci otomatis.`
+                            ? isKajianMode
+                              ? isUstadzRole
+                                ? `Mode Kajian (${connectedCount} hadir • Kirim: ${localMicPublished ? 'ON' : 'OFF'}) • Mic jamaah dikunci server.`
+                                : `Mode Kajian 1 arah (${connectedCount} hadir • Masuk: ${remoteAudioCount}) — mic jamaah dikunci otomatis.`
+                              : isUstadzRole
+                                ? `Audio HD (${connectedCount} hadir • Masuk: ${remoteAudioCount} • Kirim: ${localMicPublished ? 'ON' : 'OFF'}) • Bebas Mic Koreksi.`
+                                : isMyTurn
+                                  ? canPublishMic
+                                    ? `Mic aktif (${connectedCount} hadir • Masuk: ${remoteAudioCount} • Kirim: ${localMicPublished ? 'ON' : 'OFF'}).`
+                                    : 'Menunggu server membuka mic...'
+                                  : `Mode penyimak (${connectedCount} hadir • Masuk: ${remoteAudioCount}) — mic terkunci otomatis.`
                             : 'Menyambungkan ke server audio LiveKit...'}
                       </span>
                     </p>
@@ -1680,28 +1790,51 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
                         {isMicEnabled ? (
                           <>
                             <MicOff className="h-3.5 w-3.5" />
-                            <span>Matikan Koreksi</span>
+                            <span>
+                              {isKajianMode ? 'Matikan Mic' : 'Matikan Koreksi'}
+                            </span>
                           </>
                         ) : (
                           <>
                             <Mic className="h-3.5 w-3.5" />
-                            <span>Mic Koreksi</span>
+                            <span>
+                              {isKajianMode ? 'Mulai Kajian' : 'Mic Koreksi'}
+                            </span>
                           </>
                         )}
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={handleNextTurn}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
-                      >
-                        <SkipForward className="h-3.5 w-3.5" />
-                        <span>Giliran Berikutnya</span>
-                      </button>
+                      {!isKajianMode && (
+                        <button
+                          type="button"
+                          onClick={handleNextTurn}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                        >
+                          <SkipForward className="h-3.5 w-3.5" />
+                          <span>Giliran Berikutnya</span>
+                        </button>
+                      )}
                     </>
                   )}
                 </div>
               </div>
+
+              {modeMeta.showsNotesPanel && (
+                <NgajiSessionModePanel
+                  sessionId={session.id}
+                  roomCode={session.roomCode}
+                  sessionType={effectiveSessionType}
+                  currentPage={effectiveCurrentPage}
+                  isModerator={isUstadzRole}
+                  showRealNames={false}
+                  approvedTickets={anonymizedQueue}
+                  activeReaderTicketCode={effectiveCurrentTicketCode}
+                  myTicketCode={myTicket?.ticketCode ?? null}
+                  getAnonLabel={(code, gender) => getAnonLabel(code, gender)}
+                  onNotify={showToast}
+                  compact
+                />
+              )}
 
               {/* Panel Pengaturan Audio Tilawah */}
               {showAudioPanel && (
@@ -1812,7 +1945,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
                           {idx + 1}. {getAnonLabel(item.ticketCode, item.participantGender)}
                         </span>
                         <div className="flex shrink-0 items-center gap-1">
-                          {isUstadzRole && !isCurrent && (
+                          {isUstadzRole && !isKajianMode && !isCurrent && (
                             <button
                               type="button"
                               onClick={() => handlePickReader(item.ticketCode)}

@@ -20,6 +20,7 @@ export interface NgajiVoiceTokenResponse {
   canPublish: boolean;
   activeTicketCode: string | null;
   ustadzTicketCode?: string | null;
+  sessionType?: 'tadarus' | 'tahsin' | 'setoran' | 'kajian';
 }
 
 export async function requestNgajiVoiceToken(
@@ -51,6 +52,7 @@ export async function syncNgajiVoiceTurn(
   roomCode: string,
   activeTicketCode: string | null,
   ustadzTicketCode?: string | null,
+  sessionType?: 'tadarus' | 'tahsin' | 'setoran' | 'kajian',
 ): Promise<{ ok: boolean; updated?: number; error?: string }> {
   try {
     const session = await getCurrentSession();
@@ -64,6 +66,9 @@ export async function syncNgajiVoiceTurn(
     };
     if (ustadzTicketCode !== undefined) {
       payload.ustadzTicketCode = ustadzTicketCode;
+    }
+    if (sessionType !== undefined) {
+      payload.sessionType = sessionType;
     }
     const resp = await fetch(`${resolveVoiceApiBase()}/api/ngaji/sync-turn`, {
       method: 'POST',

@@ -186,17 +186,24 @@ async function verifyCaller(cfg, userJwt) {
   return { userId, isAdmin };
 }
 
+const VALID_SESSION_TYPES = new Set(['tadarus', 'tahsin', 'setoran', 'kajian']);
+
+function normalizeSessionType(raw) {
+  const val = String(raw || '').trim().toLowerCase();
+  return VALID_SESSION_TYPES.has(val) ? val : 'tadarus';
+}
+
 async function fetchNgajiSessionRow(cfg, userJwt, roomCode) {
-  // Coba ambil dengan kolom ngaji_ustadz_ticket_code (setelah migrasi 008),
+  // Coba ambil dengan ngaji_session_type + ngaji_ustadz_ticket_code (migrasi 008),
   // fallback otomatis ke kolom 007 jika migrasi 008 belum dijalankan.
   let res = await supabaseGetJson(
-    `${cfg.supabaseUrl}/rest/v1/sessions?select=id,room_code,game_id,status,ngaji_current_ticket_code,ngaji_ustadz_ticket_code&game_id=eq.ngaji&room_code=eq.${encodeURIComponent(roomCode)}&limit=1`,
+    `${cfg.supabaseUrl}/rest/v1/sessions?select=id,room_code,game_id,status,ngaji_session_type,ngaji_current_ticket_code,ngaji_ustadz_ticket_code&game_id=eq.ngaji&room_code=eq.${encodeURIComponent(roomCode)}&limit=1`,
     cfg.supabaseAnonKey,
     userJwt,
   );
   if (!res.ok) {
     res = await supabaseGetJson(
-      `${cfg.supabaseUrl}/rest/v1/sessions?select=id,room_code,game_id,status,ngaji_current_ticket_code&game_id=eq.ngaji&room_code=eq.${encodeURIComponent(roomCode)}&limit=1`,
+      `${cfg.supabaseUrl}/rest/v1/sessions?select=id,room_code,game_id,status,ngaji_session_type,ngaji_current_ticket_code&game_id=eq.ngaji&room_code=eq.${encodeURIComponent(roomCode)}&limit=1`,
       cfg.supabaseAnonKey,
       userJwt,
     );
@@ -285,6 +292,8 @@ export async function handleNgajiTokenRequest(req, res) {
   }
   const sessionRow = sessionRes.data[0];
   const roomName = `ngaji-${roomCode}`;
+  const sessionType = normalizeSessionType(sessionRow.ngaji_session_type);
+  const isKajian = sessionType === 'kajian';
   const activeTicketCode = sessionRow.ngaji_current_ticket_code || null;
   const ustadzTicketCode = sessionRow.ngaji_ustadz_ticket_code || null;
 
@@ -308,6 +317,7 @@ export async function handleNgajiTokenRequest(req, res) {
       canPublish: true,
       activeTicketCode,
       ustadzTicketCode,
+      sessionType,
     });
     return;
   }
@@ -337,7 +347,8 @@ export async function handleNgajiTokenRequest(req, res) {
   );
   const canPublish =
     isDesignatedUstadz ||
-    Boolean(activeTicketCode && activeTicketCode === ticket.ticket_code);
+    (!isKajian &&
+      Boolean(activeTicketCode && activeTicketCode === ticket.ticket_code));
   const genderLabel = ticket.participant_gender === 'P' ? 'Akhwat' : 'Ikhwan';
   const identity = `jamaah:${ticket.ticket_code}`;
   const token = createParticipantToken({
@@ -363,6 +374,7 @@ export async function handleNgajiTokenRequest(req, res) {
     canPublish,
     activeTicketCode,
     ustadzTicketCode,
+    sessionType,
   });
 }
 
@@ -410,6 +422,14 @@ export async function handleNgajiSyncTurnRequest(req, res) {
       : String(body.ustadzTicketCode).trim();
   if (rawUstadz && !TICKET_CODE_RE.test(rawUstadz)) {
     sendJson(res, 400, { error: 'Kode tiket Ustadz tidak valid.' });
+    return;
+  }
+
+  const hasSessionTypeOverride =
+    body && Object.prototype.hasOwnProperty.call(body, 'sessionType');
+  const rawSessionType = String(body?.sessionType || '').trim().toLowerCase();
+  if (hasSessionTypeOverride && rawSessionType && !VALID_SESSION_TYPES.has(rawSessionType)) {
+    sendJson(res, 400, { error: 'Jenis sesi tidak valid.' });
     return;
   }
 
@@ -467,6 +487,11 @@ export async function handleNgajiSyncTurnRequest(req, res) {
     caller.isAdmin && hasUstadzOverride
       ? rawUstadz || null
       : sessionRow.ngaji_ustadz_ticket_code || null;
+  const effectiveSessionType =
+    caller.isAdmin && hasSessionTypeOverride && VALID_SESSION_TYPES.has(rawSessionType)
+      ? rawSessionType
+      : normalizeSessionType(sessionRow.ngaji_session_type);
+  const isKajian = effectiveSessionType === 'kajian';
 
   const roomName = `ngaji-${roomCode}`;
   let listRes;
@@ -491,6 +516,7 @@ export async function handleNgajiSyncTurnRequest(req, res) {
         roomName,
         activeTicketCode: effectiveActive,
         ustadzTicketCode: effectiveUstadz,
+        sessionType: effectiveSessionType,
         updated: 0,
       });
       return;
@@ -511,8 +537,8 @@ export async function handleNgajiSyncTurnRequest(req, res) {
     if (!identity.startsWith('jamaah:')) continue;
     const ticketCode = identity.slice('jamaah:'.length);
     const shouldPublish = Boolean(
-      (effectiveActive && ticketCode === effectiveActive) ||
-        (effectiveUstadz && ticketCode === effectiveUstadz),
+      (effectiveUstadz && ticketCode === effectiveUstadz) ||
+        (!isKajian && effectiveActive && ticketCode === effectiveActive),
     );
     const currentCanPublish = Boolean(
       p?.permission?.canPublish ?? p?.permission?.can_publish,
@@ -551,6 +577,7 @@ export async function handleNgajiSyncTurnRequest(req, res) {
     roomName,
     activeTicketCode: effectiveActive,
     ustadzTicketCode: effectiveUstadz,
+    sessionType: effectiveSessionType,
     updated,
   });
 }

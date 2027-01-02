@@ -86,7 +86,7 @@ interface NgajiLiveMeta {
 }
 
 const STUDIO_PREF_KEY = 'sahabat_mabar_ngaji_studio_audio_v1';
-const VOL_PREF_KEY = 'sahabat_mabar_ngaji_volume_v1';
+const VOL_PREF_KEY = 'sahabat_mabar_ngaji_volume_v2';
 
 function formatTimer(totalSec: number): string {
   const safe = Math.max(0, Math.floor(totalSec));
@@ -147,6 +147,9 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
   const [isUstadzSpeaking, setIsUstadzSpeaking] = useState(false);
   const [activeSpeakerLevel, setActiveSpeakerLevel] = useState(0);
   const [connectedCount, setConnectedCount] = useState(0);
+  const [remoteAudioCount, setRemoteAudioCount] = useState(0);
+  const [localMicPublished, setLocalMicPublished] = useState(false);
+  const volumeRef = useRef(1);
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedMicId, setSelectedMicId] = useState('');
   const [studioMode, setStudioMode] = useState<boolean>(() => {
@@ -158,7 +161,9 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
   });
   const [volume, setVolume] = useState<number>(() => {
     try {
-      const v = Number(window.localStorage.getItem(VOL_PREF_KEY));
+      const raw = window.localStorage.getItem(VOL_PREF_KEY);
+      if (raw === null || raw.trim() === '') return 1;
+      const v = Number(raw);
       return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 1;
     } catch {
       return 1;
@@ -325,6 +330,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
   }, [effectiveTimerStatus]);
 
   useEffect(() => {
+    volumeRef.current = volume;
     try {
       window.localStorage.setItem(STUDIO_PREF_KEY, studioMode ? '1' : '0');
       window.localStorage.setItem(VOL_PREF_KEY, String(volume));
@@ -334,6 +340,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     const container = audioContainerRef.current;
     if (container) {
       container.querySelectorAll('audio').forEach((el) => {
+        el.muted = false;
         el.volume = volume;
       });
     }
@@ -585,19 +592,52 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     });
     roomRef.current = room;
 
+    const syncRemoteAudioCount = () => {
+      setRemoteAudioCount(
+        audioContainerRef.current?.querySelectorAll('audio').length ?? 0,
+      );
+    };
+
+    const syncLocalMicPub = () => {
+      const pub = room.localParticipant.getTrackPublication(
+        Track.Source.Microphone,
+      );
+      setLocalMicPublished(Boolean(pub && pub.track && !pub.isMuted));
+    };
+
+    const handleAnyTrackUnmuted = () => {
+      syncLocalMicPub();
+      const els = audioContainerRef.current?.querySelectorAll('audio') ?? [];
+      els.forEach((el) => {
+        el.muted = false;
+        el.volume = volumeRef.current;
+        if (el.paused) {
+          void el.play().catch(() => setCanPlayback(false));
+        }
+      });
+    };
+
     const handleTrackSubscribed = (track: RemoteTrack) => {
       if (track.kind !== Track.Kind.Audio) return;
+      const container = audioContainerRef.current;
+      if (!container) return;
       const el = track.attach() as HTMLAudioElement;
       el.autoplay = true;
-      el.volume = volume;
+      el.muted = false;
+      el.volume = volumeRef.current;
       el.setAttribute('playsinline', 'true');
       el.setAttribute('data-lk-audio', 'true');
-      audioContainerRef.current?.appendChild(el);
+      container.appendChild(el);
+      syncRemoteAudioCount();
+      void el.play().catch(() => {
+        setCanPlayback(false);
+      });
     };
 
     const handleTrackUnsubscribed = (track: RemoteTrack) => {
       if (track.kind !== Track.Kind.Audio) return;
       track.detach().forEach((el) => el.remove());
+      syncRemoteAudioCount();
     };
 
     const handlePlaybackChanged = () => setCanPlayback(room.canPlaybackAudio);
@@ -642,6 +682,10 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     room.on(RoomEvent.AudioPlaybackStatusChanged, handlePlaybackChanged);
     room.on(RoomEvent.ParticipantPermissionsChanged, handlePermissionsChanged);
     room.on(RoomEvent.ActiveSpeakersChanged, handleActiveSpeakers);
+    room.on(RoomEvent.LocalTrackPublished, syncLocalMicPub);
+    room.on(RoomEvent.LocalTrackUnpublished, syncLocalMicPub);
+    room.on(RoomEvent.TrackMuted, syncLocalMicPub);
+    room.on(RoomEvent.TrackUnmuted, handleAnyTrackUnmuted);
     room.on(RoomEvent.ParticipantConnected, handleParticipantChange);
     room.on(RoomEvent.ParticipantDisconnected, handleParticipantChange);
     room.on(RoomEvent.Reconnecting, () => setVoiceStatus('reconnecting'));
@@ -649,6 +693,7 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
       setVoiceStatus('connected');
       setCanPublishMic(Boolean(room.localParticipant.permissions?.canPublish));
       updateParticipantCount(room);
+      syncLocalMicPub();
     });
     room.on(RoomEvent.Disconnected, () => {
       setVoiceStatus('idle');
@@ -657,6 +702,8 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
       setIsUstadzSpeaking(false);
       setActiveSpeakerLevel(0);
       setConnectedCount(0);
+      setRemoteAudioCount(0);
+      setLocalMicPublished(false);
     });
 
     const connect = async () => {
@@ -708,8 +755,12 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canJoinAudio, session.roomCode, roomCode, voiceAttempt, updateParticipantCount]);
 
-  // Terapkan perubahan Mode Studio Tilawah / Mic Device langsung ke track aktif tanpa putus
+  // Terapkan perubahan Mode Studio Tilawah / Mic Device hanya saat opsi benar-benar berubah
+  const prevCaptureOptionsRef = useRef<AudioCaptureOptions>(captureOptions);
   useEffect(() => {
+    const prev = prevCaptureOptionsRef.current;
+    prevCaptureOptionsRef.current = captureOptions;
+    if (prev === captureOptions) return;
     const room = roomRef.current;
     if (!room || voiceStatus !== 'connected' || !isMicEnabled) return;
     const pub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
@@ -738,6 +789,14 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
           shouldBeOn,
           shouldBeOn ? captureOptions : undefined,
         );
+        if (shouldBeOn) {
+          const pub = room.localParticipant.getTrackPublication(
+            Track.Source.Microphone,
+          );
+          if (pub?.isMuted && pub.audioTrack) {
+            await pub.audioTrack.unmute();
+          }
+        }
         if (!cancelled) {
           setIsMicEnabled(shouldBeOn);
           setMicError('');
@@ -767,7 +826,13 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     if (!room) return;
     try {
       await room.startAudio();
-      setCanPlayback(room.canPlaybackAudio);
+      const els = audioContainerRef.current?.querySelectorAll('audio') ?? [];
+      for (const el of Array.from(els)) {
+        el.muted = false;
+        el.volume = volumeRef.current;
+        await el.play().catch(() => undefined);
+      }
+      setCanPlayback(true);
       showToast('Audio surau aktif!');
     } catch {
       showToast('Ketuk lagi untuk mengizinkan audio.');
@@ -782,10 +847,19 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     }
     const next = !isMicEnabled;
     try {
+      await room.startAudio().catch(() => undefined);
       await room.localParticipant.setMicrophoneEnabled(
         next,
         next ? captureOptions : undefined,
       );
+      if (next) {
+        const pub = room.localParticipant.getTrackPublication(
+          Track.Source.Microphone,
+        );
+        if (pub?.isMuted && pub.audioTrack) {
+          await pub.audioTrack.unmute();
+        }
+      }
       setIsMicEnabled(next);
       setMicError('');
       showToast(next ? 'Mic Koreksi Ustadz AKTIF.' : 'Mic Koreksi Ustadz dimatikan.');
@@ -804,7 +878,14 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
     setUserSelfMuted(nextMuted);
     if (!nextMuted) {
       try {
+        await room.startAudio().catch(() => undefined);
         await room.localParticipant.setMicrophoneEnabled(true, captureOptions);
+        const pub = room.localParticipant.getTrackPublication(
+          Track.Source.Microphone,
+        );
+        if (pub?.isMuted && pub.audioTrack) {
+          await pub.audioTrack.unmute();
+        }
         setIsMicEnabled(true);
         setMicError('');
       } catch (err) {
@@ -1073,8 +1154,12 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
 
   return (
     <div className="min-h-screen bg-[#0b1012] pb-[max(2rem,env(safe-area-inset-bottom))] text-slate-100">
-      {/* Penampung elemen audio remote LiveKit */}
-      <div ref={audioContainerRef} className="hidden" aria-hidden="true" />
+      {/* Penampung elemen audio remote LiveKit (hindari display:none agar tidak diblokir Safari iOS/WebView) */}
+      <div
+        ref={audioContainerRef}
+        className="pointer-events-none fixed bottom-0 left-0 h-px w-px overflow-hidden opacity-0"
+        aria-hidden="true"
+      />
 
       {/* Header */}
       <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#0b1012]/95 backdrop-blur-md">
@@ -1515,12 +1600,12 @@ export function NgajiLobbyView({ roomCode }: NgajiLobbyViewProps) {
                           ? voiceError || 'Gagal menyambung audio LiveKit.'
                           : voiceStatus === 'connected'
                             ? isUstadzRole
-                              ? `Audio HD Tilawah (${connectedCount} hadir) • Bebas Mic Koreksi.`
+                              ? `Audio HD (${connectedCount} hadir • Masuk: ${remoteAudioCount} • Kirim: ${localMicPublished ? 'ON' : 'OFF'}) • Bebas Mic Koreksi.`
                               : isMyTurn
                                 ? canPublishMic
-                                  ? 'Mic terbuka otomatis oleh server LiveKit.'
+                                  ? `Mic aktif (${connectedCount} hadir • Masuk: ${remoteAudioCount} • Kirim: ${localMicPublished ? 'ON' : 'OFF'}).`
                                   : 'Menunggu server membuka mic...'
-                                : 'Mode penyimak — mic terkunci otomatis di server.'
+                                : `Mode penyimak (${connectedCount} hadir • Masuk: ${remoteAudioCount}) — mic terkunci otomatis.`
                             : 'Menyambungkan ke server audio LiveKit...'}
                       </span>
                     </p>

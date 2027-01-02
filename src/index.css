@@ -9,8 +9,7 @@
 html {
   scroll-behavior: smooth;
   background-color: #0b0f17;
-  max-width: 100%;
-  overflow-x: hidden;
+  -webkit-text-size-adjust: 100%;
 }
 
 body {
@@ -19,18 +18,33 @@ body {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
-  width: 100%;
-  max-width: 100%;
-  overflow-x: hidden;
+  min-height: 100vh;
+  min-height: 100dvh;
+  overflow-x: clip;
 }
 
-/* Penyesuaian saat dibuka sebagai aplikasi terinstall (standalone) */
+/* Gunakan dvh dengan fallback vh agar tinggi pas di Safari iPhone */
+.min-h-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+/* Cegah auto-zoom iOS Safari saat ketuk input/select/textarea (<16px) */
+@supports (-webkit-touch-callout: none) {
+  @media (max-width: 767px) {
+    input:not([type='checkbox']):not([type='radio']):not([type='range']),
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
+  }
+}
+
+/* Penyesuaian mode aplikasi terinstall (standalone) */
+/* Safe-area dipasang di header/footer/overlay agar tidak double-padding */
 @media (display-mode: standalone) {
-  body {
+  html {
     overscroll-behavior-y: none;
-    box-sizing: border-box;
-    padding-top: env(safe-area-inset-top);
-    padding-bottom: env(safe-area-inset-bottom);
   }
 }
 

@@ -17,7 +17,7 @@ function checkIsInstalled(): boolean {
 
 function checkIsIos(): boolean {
   if (typeof window === 'undefined') return false;
-  return /iphone|ipad|ipod/i.test(window.navigator.userAgent);
+  const ua = window.navigator.userAgent; return /iphone|ipad|ipod/i.test(ua) || (ua.includes('Mac') && window.navigator.maxTouchPoints > 1);
 }
 
 export function usePwaInstall() {

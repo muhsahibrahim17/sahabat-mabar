@@ -84,7 +84,9 @@ export function createKampungAudioEngine(
     if (!AudioCtx) return null;
     try {
       if (!ctx) ctx = new AudioCtx();
-      if (ctx.state === 'suspended') void ctx.resume();
+      if (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted') {
+        void ctx.resume().catch(() => undefined);
+      }
       return ctx;
     } catch {
       return null;

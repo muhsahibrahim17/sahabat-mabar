@@ -29,7 +29,7 @@ export function InstallAppBanner({ visible, onInstall }: InstallAppBannerProps) 
   };
 
   return (
-    <div className="fixed bottom-4 left-4 right-4 z-40 mx-auto max-w-md rounded-2xl border border-orange-500/40 bg-[#131a26]/95 p-3.5 shadow-2xl shadow-black/60 backdrop-blur-md">
+    <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-4 right-4 z-40 mx-auto max-w-md rounded-2xl border border-orange-500/40 bg-[#131a26]/95 p-3.5 shadow-2xl shadow-black/60 backdrop-blur-md">
       <div className="flex items-center gap-3">
         <img
           src="/pwa-192x192.png"

@@ -116,6 +116,7 @@ export function createMultiplayerClient(opts: MultiplayerClientOptions): Multipl
   let retryTimer: number | null = null;
   let pingTimer: number | null = null;
   let lastSendMs = 0;
+  let lastMessageAt = Date.now();
   let seq = 0;
   let myPlayerIndex: number | null = null;
   let liveHint = opts.isLive;
@@ -154,6 +155,7 @@ export function createMultiplayerClient(opts: MultiplayerClientOptions): Multipl
     }
 
     ws.onopen = () => {
+      lastMessageAt = Date.now();
       retryAttempt = 0;
       sendJson({
         type: 'join',
@@ -180,6 +182,7 @@ export function createMultiplayerClient(opts: MultiplayerClientOptions): Multipl
     };
 
     ws.onmessage = (ev) => {
+      lastMessageAt = Date.now();
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
@@ -265,6 +268,38 @@ export function createMultiplayerClient(opts: MultiplayerClientOptions): Multipl
     }, delay);
   };
 
+  const handleResume = () => {
+    if (closed) return;
+    if (!ws || ws.readyState === WebSocket.CLOSED) {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      retryAttempt = 0;
+      connect();
+      return;
+    }
+    if (ws.readyState === WebSocket.OPEN) {
+      if (Date.now() - lastMessageAt > 15000) {
+        try {
+          ws.close();
+        } catch {
+          connect();
+        }
+      } else {
+        sendJson({ type: 'ping', t: performance.now() });
+      }
+    }
+  };
+
+  const handleVisibility = () => {
+    if (document.visibilityState === 'visible') handleResume();
+  };
+
+  window.addEventListener('online', handleResume);
+  window.addEventListener('pageshow', handleResume);
+  document.addEventListener('visibilitychange', handleVisibility);
+
   connect();
 
   return {
@@ -325,6 +360,9 @@ export function createMultiplayerClient(opts: MultiplayerClientOptions): Multipl
     },
     dispose() {
       closed = true;
+      window.removeEventListener('online', handleResume);
+      window.removeEventListener('pageshow', handleResume);
+      document.removeEventListener('visibilitychange', handleVisibility);
       clearTimers();
       try {
         ws?.close();

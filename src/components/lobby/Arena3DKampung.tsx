@@ -1,3 +1,4 @@
+import { lockScroll } from '../../lib/scrollLock';
 import type { CoreMatchSnapshot, CorePlayerHudExtra } from '../../shared/matchCore/index.ts';
 import { useEffect, useRef, useState } from 'react';
 import { createMultiplayerClient, resolveMultiplayerUrl, type MultiplayerStatus } from '../../lib/multiplayerClient';
@@ -295,24 +296,13 @@ export function Arena3DKampung({
   const hudSwipeStartYRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const html = document.documentElement;
-    const prevBodyOverflow = document.body.style.overflow;
-    const prevHtmlOverflow = html.style.overflow;
-    const prevBodyOverscroll = document.body.style.overscrollBehavior;
-    const prevHtmlOverscroll = html.style.overscrollBehavior;
-    document.body.style.overflow = 'hidden';
-    html.style.overflow = 'hidden';
-    document.body.style.overscrollBehavior = 'none';
-    html.style.overscrollBehavior = 'none';
+    const unlockScroll = lockScroll(true);
     const rafId = window.requestAnimationFrame(() => {
       window.dispatchEvent(new Event('resize'));
     });
     return () => {
       window.cancelAnimationFrame(rafId);
-      document.body.style.overflow = prevBodyOverflow;
-      html.style.overflow = prevHtmlOverflow;
-      document.body.style.overscrollBehavior = prevBodyOverscroll;
-      html.style.overscrollBehavior = prevHtmlOverscroll;
+      unlockScroll();
     };
   }, []);
 
@@ -715,7 +705,11 @@ export function Arena3DKampung({
 
     const width = Math.max(240, container.clientWidth);
     const height = Math.max(180, container.clientHeight);
-    const dpr = Math.min(window.devicePixelRatio || 1, isStandard ? 1.75 : 1);
+    const isIosDevice =
+      typeof navigator !== 'undefined' &&
+      (/iphone|ipad|ipod/i.test(navigator.userAgent) ||
+        (navigator.userAgent.includes('Mac') && navigator.maxTouchPoints > 1));
+    const dpr = Math.min(window.devicePixelRatio || 1, isStandard ? (isIosDevice ? 1.25 : 1.75) : 1);
     renderer.setSize(width, height);
     renderer.setPixelRatio(dpr);
     renderer.outputColorSpace = THREE.SRGBColorSpace;

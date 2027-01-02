@@ -1,3 +1,4 @@
+import { lockScroll } from '../../lib/scrollLock';
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link } from 'react-router-dom';
@@ -145,11 +146,12 @@ export function QrisPaymentModal({
     };
   }, [session.id]);
 
-  // Kunci scroll halaman belakang selama modal terbuka di HP/laptop
+  // Kunci scroll halaman belakang selama modal terbuka (mount/unmount saja)
   useEffect(() => {
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    return lockScroll(false);
+  }, []);
 
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (isZoomed) {
@@ -162,7 +164,6 @@ export function QrisPaymentModal({
 
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [isZoomed, onClose]);
@@ -462,7 +463,7 @@ export function QrisPaymentModal({
           </div>
 
           {/* Isi dapat digulir halus di HP */}
-          <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5">
             {existingTicket ? (
               <div className="space-y-4">
                 <div

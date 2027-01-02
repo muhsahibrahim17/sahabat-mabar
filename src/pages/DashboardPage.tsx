@@ -204,7 +204,7 @@ export function DashboardPage() {
                 aria-label="Pilih Kegiatan"
                 value={selectedActivity}
                 onChange={(e) => setSelectedActivity(e.target.value)}
-                className="w-full bg-transparent text-xs font-semibold text-slate-100 focus:outline-none sm:text-sm"
+                className="w-full bg-transparent text-base font-semibold text-slate-100 focus:outline-none sm:text-sm"
               >
                 <option value="all" className="bg-[#131a26] text-white">
                   Pilih Kegiatan (Semua)
@@ -229,7 +229,7 @@ export function DashboardPage() {
                 onChange={(e) => setRoomCodeInput(e.target.value.toUpperCase())}
                 maxLength={8}
                 placeholder={`Lokasi / Kode Room (${session.roomCode})`}
-                className="w-full bg-transparent text-xs font-semibold uppercase tracking-wide text-white placeholder:font-normal placeholder:normal-case placeholder:tracking-normal placeholder:text-slate-400 focus:outline-none sm:text-sm"
+                className="w-full bg-transparent text-base font-semibold uppercase tracking-wide text-white placeholder:font-normal placeholder:normal-case placeholder:tracking-normal placeholder:text-slate-400 focus:outline-none sm:text-sm"
               />
             </div>
 
@@ -239,7 +239,7 @@ export function DashboardPage() {
                 aria-label="Tanggal dan Jam"
                 value={selectedSchedule}
                 onChange={(e) => setSelectedSchedule(e.target.value)}
-                className="w-full bg-transparent text-xs font-semibold text-slate-100 focus:outline-none sm:text-sm"
+                className="w-full bg-transparent text-base font-semibold text-slate-100 focus:outline-none sm:text-sm"
               >
                 <option value="all" className="bg-[#131a26] text-white">
                   Tanggal &amp; Jam (Semua)
@@ -398,7 +398,7 @@ export function DashboardPage() {
 
       <footer
         id="tentang"
-        className="border-t border-slate-800/80 bg-[#080b12] py-8 text-center text-xs text-slate-500"
+        className="border-t border-slate-800/80 bg-[#080b12] pb-[max(2rem,env(safe-area-inset-bottom))] pt-8 text-center text-xs text-slate-500"
       >
         <p className="font-bold text-slate-300">
           SaHaBat <span className="text-orange-400">Mabar</span>
@@ -422,7 +422,7 @@ export function DashboardPage() {
       )}
 
       {lockedGame && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto overscroll-contain bg-black/80 p-4 backdrop-blur-sm">
           <div className="w-full max-w-sm rounded-2xl border border-slate-700 bg-[#131a26] p-5 text-center shadow-2xl">
             <button
               type="button"

@@ -43,7 +43,7 @@ export function Navbar({ onJoinMainClick, mainButtonLabel }: NavbarProps) {
 
   return (
     <>
-      <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#0b0f17]/90 backdrop-blur-md">
+      <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#0b0f17]/90 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <Link
             to="/"
@@ -129,7 +129,7 @@ export function Navbar({ onJoinMainClick, mainButtonLabel }: NavbarProps) {
         </div>
 
         {mobileOpen && (
-          <div className="border-t border-slate-800 bg-[#0f1622] px-4 py-4 sm:hidden">
+          <div className="max-h-[calc(100dvh-4.5rem-env(safe-area-inset-top))] overflow-y-auto overscroll-contain border-t border-slate-800 bg-[#0f1622] px-4 py-4 sm:hidden">
             <div className="flex flex-col gap-2">
               {NAV_ITEMS.map((item) => (
                 <button

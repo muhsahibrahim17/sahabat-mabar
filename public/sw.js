@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sahabat-mabar-v3';
+const CACHE_NAME = 'sahabat-mabar-v4';
 const PRECACHE_URLS = [
   '/',
   '/manifest.webmanifest',
@@ -15,7 +15,9 @@ self.addEventListener('install', (event) => {
       .open(CACHE_NAME)
       .then((cache) =>
         Promise.all(
-          PRECACHE_URLS.map((url) => cache.add(url).catch(() => undefined)),
+          PRECACHE_URLS.map((url) =>
+            cache.add(new Request(url, { cache: 'reload' })).catch(() => undefined),
+          ),
         ),
       )
       .then(() => self.skipWaiting()),
@@ -45,10 +47,26 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   if (
+    url.pathname === '/sw.js' ||
     url.pathname.startsWith('/@') ||
     url.pathname.startsWith('/src/') ||
     url.pathname.startsWith('/node_modules/')
   ) {
+    return;
+  }
+
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request.url, { cache: 'no-store', credentials: 'same-origin' })
+        .then((response) => {
+          if (response.ok && response.type === 'basic' && !response.redirected) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/', copy)).catch(() => undefined);
+          }
+          return response;
+        })
+        .catch(async () => (await caches.match('/')) || Response.error()),
+    );
     return;
   }
 
@@ -57,17 +75,10 @@ self.addEventListener('fetch', (event) => {
       .then((response) => {
         if (response.ok && response.type === 'basic') {
           const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => undefined);
         }
         return response;
       })
-      .catch(async () => {
-        const cached = await caches.match(request);
-        if (cached) return cached;
-        if (request.mode === 'navigate') {
-          return (await caches.match('/')) || Response.error();
-        }
-        return Response.error();
-      }),
+      .catch(async () => (await caches.match(request)) || Response.error()),
   );
 });

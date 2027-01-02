@@ -203,6 +203,54 @@ function mapSessionRow(row: SessionRow): MabarSession {
       typeof row.ngaji_round === 'number' && row.ngaji_round >= 1
         ? Math.floor(row.ngaji_round)
         : 1,
+    ngajiUstadzTicketCode:
+      (row as { ngaji_ustadz_ticket_code?: string | null })
+        .ngaji_ustadz_ticket_code ?? null,
+    ngajiCurrentPage: (() => {
+      const p = (row as { ngaji_current_page?: number | null })
+        .ngaji_current_page;
+      return typeof p === 'number' && p >= 1 && p <= 604 ? Math.floor(p) : 1;
+    })(),
+    ngajiTurnMode: (() => {
+      const m = (row as { ngaji_turn_mode?: string | null }).ngaji_turn_mode;
+      return m === 'per_halaman' ||
+        m === 'per_ayat' ||
+        m === 'per_juz' ||
+        m === 'bebas'
+        ? m
+        : 'per_halaman';
+    })(),
+    ngajiAutoAdvancePage:
+      typeof (row as { ngaji_auto_advance_page?: boolean | null })
+        .ngaji_auto_advance_page === 'boolean'
+        ? Boolean(
+            (row as { ngaji_auto_advance_page?: boolean | null })
+              .ngaji_auto_advance_page,
+          )
+        : true,
+    ngajiDurationMinutes: (() => {
+      const d = (row as { ngaji_duration_minutes?: number | null })
+        .ngaji_duration_minutes;
+      return typeof d === 'number' && d >= 5 && d <= 360 ? Math.floor(d) : null;
+    })(),
+    ngajiTimerStatus: (() => {
+      const s = (row as { ngaji_timer_status?: string | null })
+        .ngaji_timer_status;
+      return s === 'idle' ||
+        s === 'running' ||
+        s === 'paused' ||
+        s === 'finished'
+        ? s
+        : 'idle';
+    })(),
+    ngajiTimerStartedAt:
+      (row as { ngaji_timer_started_at?: string | null })
+        .ngaji_timer_started_at ?? null,
+    ngajiTimerRemainingSec: (() => {
+      const rem = (row as { ngaji_timer_remaining_sec?: number | null })
+        .ngaji_timer_remaining_sec;
+      return typeof rem === 'number' && rem >= 0 ? Math.floor(rem) : null;
+    })(),
     updatedAt: row.updated_at ?? undefined,
   };
 }
@@ -1236,6 +1284,14 @@ export function saveSession(nextSession: MabarSession): MabarSession {
         ? parsedTurnAt.toISOString()
         : null;
 
+    const parsedTimerAt = normalized.ngajiTimerStartedAt
+      ? new Date(normalized.ngajiTimerStartedAt)
+      : null;
+    const timerStartedIso =
+      parsedTimerAt && !Number.isNaN(parsedTimerAt.getTime())
+        ? parsedTimerAt.toISOString()
+        : null;
+
     pendingSessionSave = pendingSessionSave
       .catch(() => undefined)
       .then(async () => {
@@ -1258,7 +1314,7 @@ export function saveSession(nextSession: MabarSession): MabarSession {
           score_b: normalized.scoreB ?? 0,
           referee_note: normalized.refereeNote ?? null,
         };
-        const fullPayload = {
+        const v007Payload = {
           ...basePayload,
           goal_scorers: normalized.goalScorers ?? [],
           ad_banner_main: normalized.adBannerMain?.trim() || null,
@@ -1276,11 +1332,55 @@ export function saveSession(nextSession: MabarSession): MabarSession {
               }
             : {}),
         };
+        const fullPayload = {
+          ...v007Payload,
+          ...(isNgaji
+            ? {
+                ngaji_ustadz_ticket_code: normalized.ngajiUstadzTicketCode ?? null,
+                ngaji_current_page: Math.min(
+                  604,
+                  Math.max(1, Math.floor(normalized.ngajiCurrentPage ?? 1)),
+                ),
+                ngaji_turn_mode: normalized.ngajiTurnMode ?? 'per_halaman',
+                ngaji_auto_advance_page: normalized.ngajiAutoAdvancePage ?? true,
+                ngaji_duration_minutes:
+                  typeof normalized.ngajiDurationMinutes === 'number' &&
+                  Number.isFinite(normalized.ngajiDurationMinutes)
+                    ? Math.min(
+                        360,
+                        Math.max(5, Math.floor(normalized.ngajiDurationMinutes)),
+                      )
+                    : null,
+                ngaji_timer_status: normalized.ngajiTimerStatus ?? 'idle',
+                ngaji_timer_started_at: timerStartedIso,
+                ngaji_timer_remaining_sec:
+                  typeof normalized.ngajiTimerRemainingSec === 'number' &&
+                  Number.isFinite(normalized.ngajiTimerRemainingSec)
+                    ? Math.max(0, Math.floor(normalized.ngajiTimerRemainingSec))
+                    : null,
+              }
+            : {}),
+        };
         let { data, error } = await client
           .from('sessions')
           .upsert(fullPayload, { onConflict: 'id' })
           .select('*')
           .maybeSingle();
+
+        if (
+          error &&
+          /(ngaji_ustadz_ticket_code|ngaji_current_page|ngaji_turn_mode|ngaji_auto_advance_page|ngaji_duration_minutes|ngaji_timer_)/i.test(
+            error.message,
+          )
+        ) {
+          const retry007 = await client
+            .from('sessions')
+            .upsert(v007Payload, { onConflict: 'id' })
+            .select('*')
+            .maybeSingle();
+          data = retry007.data;
+          error = retry007.error;
+        }
 
         if (error && /(goal_scorers|ad_banner_|ngaji_)/i.test(error.message)) {
           const retry = await client

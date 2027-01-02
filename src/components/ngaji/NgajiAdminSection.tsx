@@ -1,3 +1,4 @@
+import { supabase } from '../../lib/supabase';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
@@ -14,8 +15,7 @@ import {
   Trash2,
   UserPlus,
   Users,
-  XCircle,
-} from 'lucide-react';
+  XCircle, BookOpen, Clock, Crown, Pause, Plus } from 'lucide-react';
 import {
   addSimulatedTicket,
   deleteTicket,
@@ -201,14 +201,25 @@ export function NgajiAdminSection({
       (t) =>
         t.ticketCode !== session.ngajiCurrentTicketCode && !t.ngajiTurnDone,
     );
+    const autoAdvance =
+      Boolean(activeReader) &&
+      (session.ngajiTurnMode ?? 'per_halaman') === 'per_halaman' &&
+      (session.ngajiAutoAdvancePage ?? true);
+    const currentPage = Math.min(604, Math.max(1, session.ngajiCurrentPage ?? 1));
+    const nextPage =
+      autoAdvance && currentPage < 604 ? currentPage + 1 : currentPage;
+
     if (nextCandidate) {
       saveSession({
         ...session,
         ngajiCurrentTicketCode: nextCandidate.ticketCode,
         ngajiTurnStartedAt: new Date().toISOString(),
+        ngajiCurrentPage: nextPage,
       });
       void syncNgajiVoiceTurn(session.roomCode, nextCandidate.ticketCode);
-      notify(`Giliran baca: ${nextCandidate.playerName}`);
+      notify(
+        `Giliran baca: ${nextCandidate.playerName}${autoAdvance && nextPage !== currentPage ? ` • Hal. ${nextPage}` : ''}`,
+      );
       return;
     }
     const first = approvedQueue[0];
@@ -224,9 +235,12 @@ export function NgajiAdminSection({
       ngajiRound: nextRound,
       ngajiCurrentTicketCode: first.ticketCode,
       ngajiTurnStartedAt: new Date().toISOString(),
+      ngajiCurrentPage: nextPage,
     });
     void syncNgajiVoiceTurn(session.roomCode, first.ticketCode);
-    notify(`Putaran ${nextRound} dimulai dari ${first.playerName}.`);
+    notify(
+      `Putaran ${nextRound} dimulai dari ${first.playerName}${autoAdvance && nextPage !== currentPage ? ` • Hal. ${nextPage}` : ''}.`,
+    );
   };
 
   const handleResetTurns = () => {
@@ -257,6 +271,47 @@ export function NgajiAdminSection({
       updateNgajiTurnState(item.ticketCode, { ngajiTurnOrder: i + 1 });
     });
   };
+
+  const handleToggleUstadz = async (ticketCode: string) => {
+    const isCurrentUstadz = session.ngajiUstadzTicketCode === ticketCode;
+    const nextCode = isCurrentUstadz ? null : ticketCode;
+    if (supabase) {
+      const { error } = await supabase.rpc('ngaji_admin_set_ustadz', {
+        p_session_id: session.id,
+        p_ticket_code: nextCode,
+      });
+      if (error) {
+        notify(error.message || 'Gagal mengatur Ustadz halaqah.');
+        return;
+      }
+    }
+    saveSession({
+      ...session,
+      ngajiUstadzTicketCode: nextCode,
+    });
+    void syncNgajiVoiceTurn(
+      session.roomCode,
+      session.ngajiCurrentTicketCode ?? null,
+      nextCode,
+    );
+    const target = approvedQueue.find((t) => t.ticketCode === ticketCode);
+    notify(
+      nextCode
+        ? `${target?.playerName ?? ticketCode} ditunjuk sebagai Ustadz (bebas Mic Koreksi & kontrol Mushaf/Timer).`
+        : 'Penunjukan Ustadz dicabut.',
+    );
+  };
+
+  const surauAliasMap = buildSurauAliasMap(
+    approvedQueue,
+    session.ngajiUstadzTicketCode,
+  );
+  const ustadzTicket = session.ngajiUstadzTicketCode
+    ? approvedQueue.find((t) => t.ticketCode === session.ngajiUstadzTicketCode)
+    : null;
+  const ustadzDisplayLabel = ustadzTicket
+    ? `${ustadzTicket.playerName} (${ustadzTicket.ticketCode})`
+    : null;
 
   return (
     <div className="space-y-6">
@@ -539,11 +594,28 @@ export function NgajiAdminSection({
         </div>
       </section>
 
+      {/* Kontrol Mushaf, Mode Per Halaman, Timer Sesi & Ustadz Ditunjuk */}
+      <NgajiMushafTimerCard
+        session={session}
+        ustadzLabel={ustadzDisplayLabel}
+        onRevokeUstadz={() => {
+          if (session.ngajiUstadzTicketCode) {
+            void handleToggleUstadz(session.ngajiUstadzTicketCode);
+          }
+        }}
+        onNotify={notify}
+      />
+
       {/* Antrean Urutan Baca Jamaah Disetujui */}
       <section className="rounded-2xl border border-slate-800 bg-[#131a26] p-5">
-        <h3 className="text-sm font-black text-white">
-          Urutan Giliran Baca ({approvedQueue.length} Jamaah)
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-black text-white">
+            Urutan Giliran Baca ({approvedQueue.length} Jamaah)
+          </h3>
+          <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300">
+            Di Surau hanya tampil: Ikhwan / Akhwat / Ustadz
+          </span>
+        </div>
         {approvedQueue.length === 0 ? (
           <p className="mt-3 text-xs text-slate-400">
             Belum ada jamaah disetujui. ACC pendaftar pada daftar di bawah.
@@ -553,14 +625,21 @@ export function NgajiAdminSection({
             {approvedQueue.map((item, idx) => {
               const isCurrent =
                 item.ticketCode === session.ngajiCurrentTicketCode;
+              const isDesignatedUstadz =
+                item.ticketCode === session.ngajiUstadzTicketCode;
               const isAkhwat = item.participantGender === 'P';
+              const surauAlias =
+                surauAliasMap.get(item.ticketCode) ??
+                (isAkhwat ? 'Akhwat' : 'Ikhwan');
               return (
                 <div
                   key={item.ticketCode}
                   className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 ${
                     isCurrent
                       ? 'border-emerald-400/70 bg-emerald-500/15'
-                      : 'border-slate-800 bg-[#0b0f17]'
+                      : isDesignatedUstadz
+                        ? 'border-amber-400/50 bg-amber-500/10'
+                        : 'border-slate-800 bg-[#0b0f17]'
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
@@ -570,6 +649,11 @@ export function NgajiAdminSection({
                     <div className="min-w-0">
                       <p className="truncate text-xs font-extrabold text-white">
                         {item.playerName}
+                        {isDesignatedUstadz && (
+                          <span className="ml-2 rounded bg-amber-500/25 px-1.5 py-0.5 text-[9px] font-black text-amber-200">
+                            USTADZ
+                          </span>
+                        )}
                         {isCurrent && (
                           <span className="ml-2 rounded bg-emerald-500 px-1.5 py-0.5 text-[9px] font-black text-slate-950">
                             MEMBACA
@@ -582,6 +666,10 @@ export function NgajiAdminSection({
                         )}
                       </p>
                       <p className="text-[11px] text-slate-400">
+                        <span className="font-bold text-slate-200">
+                          {surauAlias} di Surau
+                        </span>
+                        {' • '}
                         <span className={isAkhwat ? 'text-rose-300' : 'text-sky-300'}>
                           {isAkhwat ? 'Akhwat' : 'Ikhwan'}
                         </span>
@@ -590,7 +678,7 @@ export function NgajiAdminSection({
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => handleMoveOrder(idx, -1)}
@@ -608,6 +696,20 @@ export function NgajiAdminSection({
                       className="rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:border-slate-500 disabled:opacity-35"
                     >
                       <ArrowDown className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleUstadz(item.ticketCode)}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition ${
+                        isDesignatedUstadz
+                          ? 'border border-amber-400/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                          : 'border border-slate-700 bg-[#131a26] text-amber-200 hover:border-amber-400/60'
+                      }`}
+                    >
+                      <Crown className="h-3 w-3" />
+                      <span>
+                        {isDesignatedUstadz ? 'Cabut Ustadz' : 'Jadikan Ustadz'}
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -753,5 +855,347 @@ export function NgajiAdminSection({
         )}
       </section>
     </div>
+  );
+}
+function formatAdminTimer(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function buildSurauAliasMap(
+  approvedTickets: Array<{
+    ticketCode: string;
+    createdAt: string;
+    participantGender?: 'L' | 'P';
+  }>,
+  ustadzTicketCode?: string | null,
+): Map<string, string> {
+  const map = new Map<string, string>();
+  const stable = approvedTickets
+    .slice()
+    .sort(
+      (a, b) =>
+        a.createdAt.localeCompare(b.createdAt) ||
+        a.ticketCode.localeCompare(b.ticketCode),
+    );
+  let ikhwanIdx = 0;
+  let akhwatIdx = 0;
+  for (const t of stable) {
+    if (ustadzTicketCode && t.ticketCode === ustadzTicketCode) {
+      map.set(t.ticketCode, 'Ustadz');
+      continue;
+    }
+    if (t.participantGender === 'P') {
+      akhwatIdx += 1;
+      map.set(t.ticketCode, `Akhwat ${akhwatIdx}`);
+    } else {
+      ikhwanIdx += 1;
+      map.set(t.ticketCode, `Ikhwan ${ikhwanIdx}`);
+    }
+  }
+  return map;
+}
+
+function NgajiMushafTimerCard({
+  session,
+  ustadzLabel,
+  onRevokeUstadz,
+  onNotify,
+}: {
+  session: MabarSession;
+  ustadzLabel: string | null;
+  onRevokeUstadz: () => void;
+  onNotify: (msg: string) => void;
+}) {
+  const currentPage = Math.min(604, Math.max(1, session.ngajiCurrentPage ?? 1));
+  const turnMode = session.ngajiTurnMode ?? 'per_halaman';
+  const autoAdvance = session.ngajiAutoAdvancePage ?? true;
+  const durationMin =
+    session.ngajiDurationMinutes === null
+      ? null
+      : (session.ngajiDurationMinutes ?? 60);
+  const timerStatus = session.ngajiTimerStatus ?? 'idle';
+
+  const [pageInput, setPageInput] = useState(String(currentPage));
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    setPageInput(String(currentPage));
+  }, [currentPage]);
+
+  useEffect(() => {
+    if (timerStatus !== 'running') return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [timerStatus]);
+
+  const computeRemaining = (): { text: string; remSec: number | null } => {
+    if (timerStatus === 'finished') return { text: 'Selesai', remSec: 0 };
+    if (!durationMin) {
+      if (timerStatus === 'running' && session.ngajiTimerStartedAt) {
+        const elapsed = Math.max(
+          0,
+          Math.floor(
+            (nowMs - Date.parse(session.ngajiTimerStartedAt)) / 1000,
+          ),
+        );
+        return { text: formatAdminTimer(elapsed), remSec: null };
+      }
+      return { text: 'Fleksibel', remSec: null };
+    }
+    const baseSec = session.ngajiTimerRemainingSec ?? durationMin * 60;
+    if (timerStatus === 'running' && session.ngajiTimerStartedAt) {
+      const elapsed = Math.max(
+        0,
+        Math.floor((nowMs - Date.parse(session.ngajiTimerStartedAt)) / 1000),
+      );
+      const rem = Math.max(0, baseSec - elapsed);
+      return { text: formatAdminTimer(rem), remSec: rem };
+    }
+    return { text: formatAdminTimer(baseSec), remSec: baseSec };
+  };
+
+  const timerInfo = computeRemaining();
+
+  const applyPage = (raw: number) => {
+    const next = Math.min(604, Math.max(1, Math.floor(raw) || 1));
+    setPageInput(String(next));
+    saveSession({ ...session, ngajiCurrentPage: next });
+    onNotify(`Halaman Mushaf surau diset ke Hal. ${next}.`);
+  };
+
+  const handleTimerStart = () => {
+    const baseSec =
+      timerStatus === 'paused' && session.ngajiTimerRemainingSec != null
+        ? session.ngajiTimerRemainingSec
+        : durationMin
+          ? durationMin * 60
+          : null;
+    saveSession({
+      ...session,
+      ngajiTimerStatus: 'running',
+      ngajiTimerStartedAt: new Date().toISOString(),
+      ngajiTimerRemainingSec: baseSec,
+    });
+    onNotify('Timer sesi halaqah dimulai.');
+  };
+
+  const handleTimerPause = () => {
+    saveSession({
+      ...session,
+      ngajiTimerStatus: 'paused',
+      ngajiTimerStartedAt: null,
+      ngajiTimerRemainingSec: timerInfo.remSec,
+    });
+    onNotify('Timer sesi halaqah dijeda.');
+  };
+
+  const handleTimerAddFive = () => {
+    const curRem = timerInfo.remSec ?? (durationMin ?? 30) * 60;
+    const nextDur = Math.min(360, (durationMin ?? 30) + 5);
+    saveSession({
+      ...session,
+      ngajiDurationMinutes: nextDur,
+      ngajiTimerRemainingSec: curRem + 300,
+      ...(timerStatus === 'running'
+        ? { ngajiTimerStartedAt: new Date().toISOString() }
+        : {}),
+    });
+    onNotify('Waktu sesi ditambah +5 menit.');
+  };
+
+  const handleTimerDuration = (mins: number | null) => {
+    saveSession({
+      ...session,
+      ngajiDurationMinutes: mins,
+      ngajiTimerStatus: 'idle',
+      ngajiTimerStartedAt: null,
+      ngajiTimerRemainingSec: mins ? mins * 60 : null,
+    });
+    onNotify(mins ? `Durasi sesi diatur ${mins} menit.` : 'Durasi diatur Fleksibel.');
+  };
+
+  return (
+    <section className="rounded-2xl border border-emerald-500/30 bg-[#111c20] p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <BookOpen className="h-4 w-4 text-emerald-400" />
+          <h3 className="text-sm font-black text-white">
+            Kontrol Mushaf Live, Timer Sesi &amp; Ustadz
+          </h3>
+        </div>
+        {ustadzLabel ? (
+          <div className="flex items-center gap-2 rounded-full border border-amber-400/40 bg-amber-500/15 px-3 py-1 text-[11px] font-bold text-amber-200">
+            <Crown className="h-3.5 w-3.5 shrink-0" />
+            <span>Ustadz: {ustadzLabel}</span>
+            <button
+              type="button"
+              onClick={onRevokeUstadz}
+              className="ml-1 rounded bg-amber-400/25 px-1.5 py-0.5 text-[10px] hover:bg-amber-400/40"
+            >
+              Cabut
+            </button>
+          </div>
+        ) : (
+          <span className="text-[11px] text-slate-400">
+            Belum ada Ustadz tunjukan (Admin memegang kendali penuh)
+          </span>
+        )}
+      </div>
+
+      <div className="mt-4 grid gap-4 md:grid-cols-3">
+        {/* Halaman Mushaf */}
+        <div className="space-y-2 rounded-xl border border-slate-800 bg-[#0b1012] p-3.5">
+          <p className="text-[11px] font-bold uppercase tracking-wide text-emerald-300">
+            Halaman Mushaf Aktif
+          </p>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => applyPage(currentPage - 1)}
+              disabled={currentPage <= 1}
+              className="h-9 rounded-lg border border-slate-700 bg-[#131a26] px-2.5 text-xs font-bold text-slate-200 hover:border-emerald-400 disabled:opacity-40"
+            >
+              -1
+            </button>
+            <input
+              type="number"
+              min={1}
+              max={604}
+              value={pageInput}
+              onChange={(e) => setPageInput(e.target.value)}
+              className="h-9 w-20 rounded-lg border border-slate-700 bg-[#131a26] px-2 text-center font-mono text-xs font-bold text-white focus:border-emerald-400 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => applyPage(Number(pageInput))}
+              className="h-9 rounded-lg bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+            >
+              Set
+            </button>
+            <button
+              type="button"
+              onClick={() => applyPage(currentPage + 1)}
+              disabled={currentPage >= 604}
+              className="h-9 rounded-lg border border-slate-700 bg-[#131a26] px-2.5 text-xs font-bold text-slate-200 hover:border-emerald-400 disabled:opacity-40"
+            >
+              +1
+            </button>
+          </div>
+          <p className="text-[10px] text-slate-400">
+            Tampilan <strong>Utsmani / + Arti / 15 Baris</strong> bebas dipilih
+            masing-masing jamaah di dalam surau.
+          </p>
+        </div>
+
+        {/* Mode Giliran */}
+        <div className="space-y-2 rounded-xl border border-slate-800 bg-[#0b1012] p-3.5">
+          <p className="text-[11px] font-bold uppercase tracking-wide text-emerald-300">
+            Mode Giliran Baca
+          </p>
+          <select
+            value={turnMode}
+            onChange={(e) => {
+              const next = e.target.value as
+                | 'per_halaman'
+                | 'per_ayat'
+                | 'per_juz'
+                | 'bebas';
+              saveSession({ ...session, ngajiTurnMode: next });
+              onNotify(`Mode giliran diubah ke ${next.replace('_', ' ')}.`);
+            }}
+            className="h-9 w-full rounded-lg border border-slate-700 bg-[#131a26] px-2.5 text-xs font-bold text-white focus:border-emerald-400 focus:outline-none"
+          >
+            <option value="per_halaman">Per Halaman (Rekomendasi)</option>
+            <option value="per_ayat">Per Ayat</option>
+            <option value="per_juz">Per Juz</option>
+            <option value="bebas">Bebas</option>
+          </select>
+          <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-slate-300">
+            <input
+              type="checkbox"
+              checked={autoAdvance}
+              onChange={(e) =>
+                saveSession({
+                  ...session,
+                  ngajiAutoAdvancePage: e.target.checked,
+                })
+              }
+              className="h-3.5 w-3.5 rounded accent-emerald-500"
+            />
+            <span>Auto +1 halaman saat pindah giliran</span>
+          </label>
+        </div>
+
+        {/* Timer Keseluruhan */}
+        <div className="space-y-2 rounded-xl border border-slate-800 bg-[#0b1012] p-3.5">
+          <div className="flex items-center justify-between">
+            <p className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide text-emerald-300">
+              <Clock className="h-3.5 w-3.5" />
+              <span>Timer Sesi</span>
+            </p>
+            <span className="font-mono text-xs font-black text-white">
+              {timerInfo.text}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {timerStatus === 'running' ? (
+              <button
+                type="button"
+                onClick={handleTimerPause}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/15 px-2.5 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25"
+              >
+                <Pause className="h-3 w-3" />
+                <span>Jeda</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleTimerStart}
+                className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-500 px-2.5 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400"
+              >
+                <Play className="h-3 w-3 fill-current" />
+                <span>Mulai</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleTimerAddFive}
+              className="inline-flex h-8 items-center gap-0.5 rounded-lg border border-slate-700 bg-[#131a26] px-2 text-[11px] font-bold text-slate-200 hover:border-emerald-400"
+            >
+              <Plus className="h-3 w-3" />
+              <span>5m</span>
+            </button>
+            <select
+              aria-label="Durasi sesi"
+              value={durationMin ?? ''}
+              onChange={(e) =>
+                handleTimerDuration(
+                  e.target.value === '' ? null : Number(e.target.value),
+                )
+              }
+              className="h-8 rounded-lg border border-slate-700 bg-[#131a26] px-2 text-[11px] font-bold text-slate-200 focus:border-emerald-400 focus:outline-none"
+            >
+              <option value="30">30 mnt</option>
+              <option value="45">45 mnt</option>
+              <option value="60">60 mnt</option>
+              <option value="90">90 mnt</option>
+              <option value="">Fleksibel</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => handleTimerDuration(durationMin)}
+              title="Reset timer"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-[#131a26] text-slate-300 hover:border-amber-400"
+            >
+              <RotateCcw className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }

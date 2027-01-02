@@ -1,12 +1,7 @@
 node_modules
 server/node_modules
 dist
-dist-ssr
 .git
-.tmp
 .env
 .env.*
-public
-supabase
-*.bak
 *.log
